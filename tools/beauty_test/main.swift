@@ -131,5 +131,7 @@ check(last.first.map { abs($0.gain - 0.4) < 1e-9 } ?? false, "fades out when the
 for _ in 0..<5 { last = tracker.update([], dt: 1.0 / 30) }
 check(last.isEmpty, "forgotten after 0.2 s without the face")
 
+maskTests(folder: CommandLine.arguments[1], lm: lm, width: width, height: height, check: check)
+
 print(problems == 0 ? "PASSED" : "\(problems) PROBLEM(S)")
 exit(problems == 0 ? 0 : 1)
