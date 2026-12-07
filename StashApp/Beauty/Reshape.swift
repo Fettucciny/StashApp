@@ -275,6 +275,8 @@ enum Reshape {
         var kps: [Point]
         var gain: Double
         var adapt: Adapt?
+        /// 1 while the face holds still, 0 while it moves faster than the analysis can follow
+        var steady = 1.0
     }
 
     /// The displacement of the whole picture on a coarse grid: cell (i, j) holds the offset, in
@@ -487,6 +489,8 @@ struct FaceTracker {
         var bad = 0
         var missing = 0.0
         var seen = false
+        var raw: [Reshape.Point] = []
+        var steady = 1.0
     }
 
     private var tracks: [Track] = []
@@ -522,6 +526,23 @@ struct FaceTracker {
             tracks[index].box = face.box
             tracks[index].seen = true
             tracks[index].missing = 0
+            // How far the face and its mouth moved since the last analysis, against the face's
+            // size. The picture on screen is always a little ahead of the analysis, so on a
+            // fast-moving face the small masks (lips, teeth, eyes) would trail behind it.
+            var moved = 0.0
+            let old = tracks[index].raw
+            if old.count == face.lm.count, face.lm.count == 106 {
+                var all = Reshape.Point(0, 0), mouth = Reshape.Point(0, 0)
+                for i in 0..<106 {
+                    let shift = face.lm[i] - old[i]
+                    all += shift
+                    if i >= 52 && i <= 71 { mouth += shift }
+                }
+                moved = max(simd_length(all) / 106, simd_length(mouth) / 20) / max(1, face.box.z - face.box.x)
+            }
+            tracks[index].raw = face.lm
+            let calm = 1 - Reshape.smoothstep(0.02, 0.06, moved)
+            tracks[index].steady = min(calm, tracks[index].steady + dt * 4)
             tracks[index].lm = tracks[index].lmFilter(face.lm, dt: dt)
             tracks[index].kps = tracks[index].kpFilter(face.kps, dt: dt)
             tracks[index].bad = face.ok ? 0 : tracks[index].bad + 1
@@ -543,7 +564,7 @@ struct FaceTracker {
         }
         tracks.removeAll { $0.missing > 0.2 }
         return tracks.filter { !$0.lm.isEmpty }.map {
-            Reshape.Face(lm: $0.lm, kps: $0.kps, gain: $0.gain, adapt: $0.ratios.map(Reshape.adapt))
+            Reshape.Face(lm: $0.lm, kps: $0.kps, gain: $0.gain, adapt: $0.ratios.map(Reshape.adapt), steady: $0.steady)
         }
     }
 }

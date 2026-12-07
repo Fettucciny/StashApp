@@ -46,11 +46,13 @@ enum RegionMasks {
     }
 
     /// `faces`: landmarks in frame pixels and each face's fade (0...1). Returns nil with nothing to draw.
-    static func draw(faces: [(lm: [Point], gain: Double)], width: Int, height: Int, q: Int = 4) -> Canvas? {
+    /// `steady` (one per face, 0...1) fades the small masks that would visibly trail behind a
+    /// fast-moving face: under-eye, folds, lips, mouth and eyes. The broad soft ones stay.
+    static func draw(faces: [(lm: [Point], gain: Double)], steady: [Double] = [], width: Int, height: Int, q: Int = 4) -> Canvas? {
         let wq = (width + q - 1) / q, hq = (height + q - 1) / q
         var canvas = Canvas(width: wq, height: hq,
                             planes: [[Float]](repeating: [Float](repeating: 0, count: wq * hq), count: channels))
-        for face in faces where face.gain > 0.01 && face.lm.count == 106 {
+        for (number, face) in faces.enumerated() where face.gain > 0.01 && face.lm.count == 106 {
             let full = frame(face.lm)
             guard full.d >= 24 else { continue }          // a tiny face: nothing useful to draw
             canvas.eyeDistance = max(canvas.eyeDistance, full.d)
@@ -163,7 +165,8 @@ enum RegionMasks {
                 guard drawn else { continue }
                 var soft = pixels.map { Float($0) / 255 }
                 soft = BodyMask.gaussian(soft, width: rw, height: rh, sigma: max(0.6, softness[channel] * f.d))
-                let gain = Float(face.gain)
+                let calm = number < steady.count ? min(1, max(0, steady[number])) : 1
+                let gain = Float(face.gain * (channel <= 4 ? calm : 1))
                 for y in 0..<rh {
                     for x in 0..<rw {
                         let i = (y0 + y) * wq + x0 + x

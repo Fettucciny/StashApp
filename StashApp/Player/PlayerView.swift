@@ -9,6 +9,8 @@ struct PlayerView: View {
     @State private var model: PlayerModel?
     @State private var controls = true
     @State private var scrub: Double?
+    @State private var preview = SeekPreview()
+    @AppStorage("player.details") private var details = false
 
     init(scene: StashScene) {
         self.scene = scene
@@ -74,6 +76,7 @@ struct PlayerView: View {
         .onAppear {
             if model == nil, let server = app.server {
                 model = PlayerModel(scene: scene, server: server, direct: app.useMetal)
+                Task { await preview.load(scene: scene, server: server) }
             }
         }
         .onChange(of: phase) { _, now in
@@ -152,36 +155,38 @@ struct PlayerView: View {
             .padding()
             .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
 
-            Text("\(model.current?.label ?? "no stream") · \(app.useMetal ? (model.metalFrames ? "Metal" : "standard layer (no Metal frames yet)") : "standard layer")")
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal)
-
-            if !model.renderNote.isEmpty {
-                Text("Renderer: " + model.renderNote)
-                    .font(.caption2)
-                    .foregroundStyle(.yellow)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
-            }
-
-            if !model.engineNote.isEmpty {
-                Text(model.engineNote)
+            if details {
+                Text("\(model.current?.label ?? "no stream") · \(app.useMetal ? (model.metalFrames ? "Metal" : "standard layer (no Metal frames yet)") : "standard layer")")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal)
-            }
 
-            if !model.beauty.status.isEmpty {
-                Text(model.beauty.status)
-                    .font(.caption2.monospacedDigit())
-                    .multilineTextAlignment(.leading)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
+                if !model.renderNote.isEmpty {
+                    Text("Renderer: " + model.renderNote)
+                        .font(.caption2)
+                        .foregroundStyle(.yellow)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
+
+                if !model.engineNote.isEmpty {
+                    Text(model.engineNote)
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
+
+                if !model.beauty.status.isEmpty {
+                    Text(model.beauty.status)
+                        .font(.caption2.monospacedDigit())
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                }
             }
 
             Spacer()
@@ -196,6 +201,7 @@ struct PlayerView: View {
                 Button { model.skip(30) } label: { Image(systemName: "goforward.30") }
             }
             .font(.system(size: 30))
+            .opacity(scrub == nil ? 1 : 0)      // out of the preview picture's way
 
             Spacer()
 
@@ -210,6 +216,29 @@ struct PlayerView: View {
                         }
                     }
                 )
+                .overlay {
+                    GeometryReader { geo in
+                        if let time = scrub, let picture = preview.image(at: time) {
+                            // the slider's knob travels between about 14 points in from each end
+                            let wide: CGFloat = min(240, geo.size.width * 0.45)
+                            let high: CGFloat = wide * CGFloat(picture.height) / CGFloat(max(picture.width, 1))
+                            let knob: CGFloat = 14 + (geo.size.width - 28) * CGFloat(time / max(model.duration, 1))
+                            VStack(spacing: 4) {
+                                Image(decorative: picture, scale: 1)
+                                    .resizable()
+                                    .frame(width: wide, height: high)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.6), lineWidth: 1))
+                                Text(Fmt.time(time))
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(.black.opacity(0.6), in: Capsule())
+                            }
+                            .position(x: min(max(knob, wide / 2), geo.size.width - wide / 2), y: -(high + 26) / 2 - 10)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
                 HStack {
                     Text(Fmt.time(scrub ?? model.time))
                     Spacer()

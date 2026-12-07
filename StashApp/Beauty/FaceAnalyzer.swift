@@ -384,7 +384,7 @@ final class FaceAnalyzer {
         result.regionA = []
         result.regionB = []
         result.regionRect = nil
-        if let canvas = RegionMasks.draw(faces: tracked.map { (lm: $0.lm, gain: $0.gain) }, width: image.width, height: image.height),
+        if let canvas = RegionMasks.draw(faces: tracked.map { (lm: $0.lm, gain: $0.gain) }, steady: tracked.map(\.steady), width: image.width, height: image.height),
            let used = canvas.used {
             (result.regionA, result.regionB) = RegionMasks.packed(canvas)
             result.regionWidth = canvas.width

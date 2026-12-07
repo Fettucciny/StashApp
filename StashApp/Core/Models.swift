@@ -23,6 +23,8 @@ struct StashScene: Decodable, Identifiable, Hashable {
         var preview: String?
         var stream: String?
         var caption: String?
+        var sprite: String?
+        var vtt: String?
     }
 
     /// A subtitle file Stash found next to the video.
@@ -66,7 +68,7 @@ struct StashScene: Decodable, Identifiable, Hashable {
 
     static let fields = """
     id title date details rating100 o_counter play_count resume_time
-    paths { screenshot preview stream caption }
+    paths { screenshot preview stream caption sprite vtt }
     captions { language_code caption_type }
     files { basename duration width height video_codec audio_codec format frame_rate bit_rate }
     studio { id name image_path }

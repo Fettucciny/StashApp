@@ -232,7 +232,11 @@ fragment float4 beauty_final(VideoVertex in [[stage_in]],
                 float3 c = ycc(out);
                 float dY = 0, dCr = 0, dCb = 0;
                 if (p.flags.w > 0.5) dY += skin * p.layersA.x * 0.35 * glow.sample(s, uv).r;     // soft glow on the highlights
-                float a = p.layersB.x * ra.b;                                                   // lip tint
+                // A mask that is a moment behind a moving face lies partly over skin. Lips are
+                // redder than the face's skin and teeth much less red, so each layer is held to
+                // pixels of its own kind: no lipstick trail and no blue-grey patch on the skin.
+                float skinCr = p.flags.w > 0.5 ? max(p.face.x, 0.02) : 0.06;
+                float a = p.layersB.x * ra.b * (0.4 + 0.6 * smoothstep(0.8 * skinCr, 1.2 * skinCr, c.y));   // lip tint
                 dCr += a * (0.045 + 0.35 * max(c.y, 0.0));
                 dCb += a * -0.006;
                 dY += a * (-0.04 * c.x);
@@ -252,7 +256,8 @@ fragment float4 beauty_final(VideoVertex in [[stage_in]],
                         + 2.0 * luma(quarter.sample(s, uv).rgb)) / 10.0;
                     dY += p.layersB.w * rb.r * (0.45 * (luma(I) - around) + 0.025);
                 }
-                a = p.layersC.x * ra.a * clamp((c.x - 0.30) / 0.15, 0.0, 1.0);                  // teeth
+                a = p.layersC.x * ra.a * clamp((c.x - 0.30) / 0.15, 0.0, 1.0)                   // teeth
+                    * (1.0 - smoothstep(0.45 * skinCr, 0.85 * skinCr, c.y));
                 dCb += a * 0.7 * max(-c.z, 0.0);
                 dCr += a * 0.4 * -max(c.y, 0.0);
                 dY += a * 0.06;

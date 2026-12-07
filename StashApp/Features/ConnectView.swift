@@ -84,6 +84,7 @@ struct SettingsView: View {
     @AppStorage(PrivacyShield.key) private var requireUnlock = true
     private var models: ModelStore { ModelStore.shared }
     @AppStorage(BeautyEngine.reshapeKey) private var reshape = true
+    @AppStorage("player.details") private var details = false
     @AppStorage(BeautyEngine.layersKey) private var layers = true
     @AppStorage(BeautyEngine.womenOnlyKey) private var womenOnly = true
 
@@ -127,10 +128,11 @@ struct SettingsView: View {
             }
             Section {
                 Toggle("Metal video renderer", isOn: Binding(get: { model.useMetal }, set: { model.setMetal($0) }))
+                Toggle("Show playback details", isOn: $details)
             } header: {
                 Text("Player")
             } footer: {
-                Text("Draws each video frame through the app's own Metal pipeline, which the on-phone beauty filter will use. Turn off to compare with Apple's standard video layer.")
+                Text("Draws each video frame through the app's own Metal pipeline, which the on-phone beauty filter will use. Turn off to compare with Apple's standard video layer. Playback details are the lines of technical text over the video (stream, renderer, filter timings).")
             }
             if FaceAnalyzer.available {
             Section {
