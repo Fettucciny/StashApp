@@ -1,6 +1,6 @@
 import CoreVideo
 import Foundation
-import OnnxRuntimeBindings
+import onnxruntime_objc
 
 /// What one analysis hands to the renderer. Masks are at 1/4 of the frame, two bytes a pixel:
 /// byte 0 = where to smooth (face skin without brows, eyes, lips, hair), byte 1 = where to whiten.
