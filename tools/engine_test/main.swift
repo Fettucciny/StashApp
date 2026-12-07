@@ -183,7 +183,12 @@ if arguments.count > 6 {
     engine.setPlaying(true)
     engine.seek(to: wantSeconds * 0.7)
     shown.removeAll()
-    pump(1.0)
+    // the test files have one key frame, so the engine decodes everything up to the target first:
+    // wait for the first frame (how long that takes depends on the runner), then let it play
+    let asked = Date()
+    while shown.isEmpty, Date().timeIntervalSince(asked) < 6 { pump(0.05) }
+    print("  first frame \(String(format: "%.2f", Date().timeIntervalSince(asked))) s after the seek")
+    pump(0.5)
     state = engine.state
     check(state.time > wantSeconds * 0.7 && state.time < wantSeconds * 0.7 + 1.2, "after seek clock at \(state.time)")
     check((shown.first ?? 0) >= wantSeconds * 0.7 - 0.05, "first frame after seek at \(shown.first ?? -1)")
