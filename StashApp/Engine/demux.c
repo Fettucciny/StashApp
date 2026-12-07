@@ -12,6 +12,8 @@
 #include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 
+#define SX_MAX_SUBTITLES 16
+
 struct SXDemux {
     AVFormatContext *format;
     AVCodecContext *audio;
@@ -21,6 +23,8 @@ struct SXDemux {
     AVPacket *packet;
     AVFrame *frame;
     int video_index, audio_index;
+    int subtitle_index[SX_MAX_SUBTITLES];   // stream numbers of the text subtitle tracks
+    int subtitle_kind[SX_MAX_SUBTITLES];    // 0 plain text, 1 ASS line, 2 MP4 timed text
     double start;                   // the file's own start time, taken off every timestamp
     float *pcm;
     int pcm_frames;                 // capacity
@@ -34,6 +38,19 @@ static int interrupted(void *opaque) {
 
 static void copy_name(char *to, const char *from) {
     snprintf(to, 32, "%s", from ? from : "");
+}
+
+/// Which kind of text subtitle a codec is, or -1 (pictures, or something else).
+static int subtitle_kind(enum AVCodecID id) {
+    switch (id) {
+    case AV_CODEC_ID_SUBRIP:
+    case AV_CODEC_ID_TEXT:
+    case AV_CODEC_ID_WEBVTT: return 0;
+    case AV_CODEC_ID_ASS:
+    case AV_CODEC_ID_SSA: return 1;
+    case AV_CODEC_ID_MOV_TEXT: return 2;
+    default: return -1;
+    }
 }
 
 static double seconds(const SXDemux *d, int64_t ts, AVRational base) {
@@ -83,7 +100,15 @@ SXDemux *sx_open(const char *url, char *error, int error_size) {
     info->duration = f->duration > 0 ? f->duration / (double)AV_TIME_BASE : 0;
     copy_name(info->container, f->iformat ? f->iformat->name : "");
     for (unsigned i = 0; i < f->nb_streams; i++) {
-        if (f->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) info->audio_tracks++;
+        AVCodecParameters *p = f->streams[i]->codecpar;
+        if (p->codec_type == AVMEDIA_TYPE_AUDIO) info->audio_tracks++;
+        if (p->codec_type == AVMEDIA_TYPE_SUBTITLE && subtitle_kind(p->codec_id) >= 0
+            && info->subtitle_tracks < SX_MAX_SUBTITLES) {
+            d->subtitle_index[info->subtitle_tracks] = (int)i;
+            d->subtitle_kind[info->subtitle_tracks] = subtitle_kind(p->codec_id);
+            info->subtitle_tracks++;
+            continue;
+        }
         if ((int)i != d->video_index && (int)i != d->audio_index) f->streams[i]->discard = AVDISCARD_ALL;
     }
 
@@ -97,6 +122,7 @@ SXDemux *sx_open(const char *url, char *error, int error_size) {
         copy_name(info->video_name, avcodec_get_name(p->codec_id));
         const AVPixFmtDescriptor *pix = p->format >= 0 ? av_pix_fmt_desc_get(p->format) : NULL;
         info->bit_depth = pix ? pix->comp[0].depth : 0;
+        info->transfer = p->color_trc == AVCOL_TRC_SMPTE2084 ? 1 : p->color_trc == AVCOL_TRC_ARIB_STD_B67 ? 2 : 0;
         if (s->avg_frame_rate.den > 0 && s->avg_frame_rate.num > 0) info->fps = av_q2d(s->avg_frame_rate);
         info->extradata = p->extradata;
         info->extradata_size = p->extradata_size;
@@ -134,6 +160,19 @@ fail:
 
 const SXInfo *sx_info(const SXDemux *d) {
     return &d->info;
+}
+
+int sx_subtitle(const SXDemux *d, int index, SXSubtitle *out) {
+    if (index < 0 || index >= d->info.subtitle_tracks) return -1;
+    memset(out, 0, sizeof(*out));
+    AVStream *s = d->format->streams[d->subtitle_index[index]];
+    const AVDictionaryEntry *e = av_dict_get(s->metadata, "language", NULL, 0);
+    snprintf(out->language, sizeof(out->language), "%s", e ? e->value : "");
+    e = av_dict_get(s->metadata, "title", NULL, 0);
+    snprintf(out->title, sizeof(out->title), "%s", e ? e->value : "");
+    snprintf(out->codec, sizeof(out->codec), "%s", avcodec_get_name(s->codecpar->codec_id));
+    out->ass = d->subtitle_kind[index] == 1;
+    return 0;
 }
 
 /// Decoded audio in `frame` -> 48 kHz stereo floats appended at `have` frames. Returns the new count.
@@ -203,6 +242,28 @@ int sx_read(SXDemux *d, SXPacket *out) {
             out->duration = p->duration > 0 ? p->duration * av_q2d(s->time_base) : 0;
             if (p->size <= 0 || isnan(out->pts)) continue;
             return SX_VIDEO;
+        }
+
+        int subtitle = -1;
+        for (int i = 0; i < d->info.subtitle_tracks; i++) {
+            if (d->subtitle_index[i] == p->stream_index) subtitle = i;
+        }
+        if (subtitle >= 0) {
+            const uint8_t *text = p->data;
+            int size = p->size;
+            if (d->subtitle_kind[subtitle] == 2) {          // MP4 timed text: a 2-byte length, then the text
+                if (size < 2) continue;
+                int length = (text[0] << 8) | text[1];
+                text += 2;
+                size = length < size - 2 ? length : size - 2;
+            }
+            out->pts = seconds(d, p->pts != AV_NOPTS_VALUE ? p->pts : p->dts, s->time_base);
+            if (size <= 0 || isnan(out->pts)) continue;
+            out->data = text;
+            out->size = size;
+            out->track = subtitle;
+            out->duration = p->duration > 0 ? p->duration * av_q2d(s->time_base) : 0;
+            return SX_SUBTITLE;
         }
 
         if (p->stream_index == d->audio_index && d->audio) {

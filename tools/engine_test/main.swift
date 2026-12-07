@@ -1,6 +1,6 @@
 // A test of the playback engine's core on a Mac (CI): reads generated files, decodes their video
 // through VideoToolbox and their audio through FFmpeg, then plays one through DirectEngine.
-// Usage: engine_test <file> <expected video frames> <expected seconds> [play]
+// Usage: engine_test <file> <expected video frames> <expected seconds> <subtitle tracks> <hdr 0/1/2> [play]
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -16,9 +16,21 @@ func check(_ ok: Bool, _ what: String) {
 }
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 4, let wantFrames = Int(arguments[2]), let wantSeconds = Double(arguments[3]) else {
-    print("usage: engine_test <file> <frames> <seconds> [play]")
+guard arguments.count >= 6, let wantFrames = Int(arguments[2]), let wantSeconds = Double(arguments[3]),
+      let wantSubtitles = Int(arguments[4]), let wantTransfer = Int(arguments[5]) else {
+    print("usage: engine_test <file> <frames> <seconds> <subtitle tracks> <hdr 0/1/2> [play]")
     exit(2)
+}
+
+// the subtitle file reader, once
+if wantSubtitles > 0 {
+    let sample = "1\r\n00:00:01,000 --> 00:00:02,500\r\n<i>Hello</i> there\r\nsecond line\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\n{\\an8}字幕 3\r\n"
+    let cues = Subtitles.parse(Data(sample.utf8))
+    check(cues.count == 2 && cues[0].text == "Hello there\nsecond line" && cues[0].start == 1 && cues[0].end == 2.5
+          && cues[1].text == "字幕 3", "SRT file parsed: \(cues)")
+    check(Subtitles.text(in: cues, at: 1.2) == "Hello there\nsecond line" && Subtitles.text(in: cues, at: 2.7).isEmpty,
+          "cue lookup by time")
+    check(Subtitles.clean("0,0,Default,,0,0,0,,{\\i1}Hi, you{\\i0}\\Nnext", ass: true) == "Hi, you\nnext", "ASS line cleaned")
 }
 let path = arguments[1]
 print("== \(path)")
@@ -35,10 +47,21 @@ check(info.video_codec == 1 || info.video_codec == 2, "video is H.264 or HEVC")
 check(info.packaged != 0 && info.extradata_size > 0, "setup record is avcC/hvcC (\(info.extradata_size) bytes)")
 check(info.has_audio != 0, "audio decoder opened")
 check(abs(info.duration - wantSeconds) < 0.3, "duration \(info.duration)")
+check(Int(info.transfer) == wantTransfer, "HDR type \(info.transfer) (0 none, 1 PQ, 2 HLG)")
+check(Int(info.subtitle_tracks) == wantSubtitles, "subtitle tracks: \(info.subtitle_tracks)")
+var subtitleAss: [Bool] = []
+for index in 0..<Int(info.subtitle_tracks) {
+    var one = SXSubtitle()
+    _ = sx_subtitle(d, Int32(index), &one)
+    print("  subtitle \(index): \(text(one.codec)) language '\(text(one.language))' title '\(text(one.title))'")
+    subtitleAss.append(one.ass != 0)
+}
+var subtitleLines: [[String]] = Array(repeating: [], count: subtitleAss.count)
 
 guard let record = info.extradata,
       let decoder = VideoDecoder(hevc: info.video_codec == 2, width: Int(info.width), height: Int(info.height),
-                                 record: Data(bytes: record, count: Int(info.extradata_size))) else {
+                                 record: Data(bytes: record, count: Int(info.extradata_size)),
+                                 transfer: Int(info.transfer)) else {
     print("  FAIL the decoder refused the format")
     exit(1)
 }
@@ -74,12 +97,22 @@ reading: while true {
                 for i in 0..<(Int(packet.frames) * 2) { peak = max(peak, abs(samples[i])) }
             }
         }
+    case 3:
+        let track = Int(packet.track)
+        if let data = packet.data, subtitleAss.indices.contains(track) {
+            let raw = String(decoding: UnsafeBufferPointer(start: data, count: Int(packet.size)), as: UTF8.self)
+            subtitleLines[track].append("\(packet.pts)+\(packet.duration): " + Subtitles.clean(raw, ass: subtitleAss[track]))
+        }
     case 0:
         break reading
     default:
         check(false, "read error")
         break reading
     }
+}
+for (track, lines) in subtitleLines.enumerated() {
+    check(lines.count == 2 && lines[0].hasSuffix("Hello there\nsecond line") && lines[1].hasSuffix("字幕 3"),
+          "subtitle track \(track) text: \(lines)")
 }
 let took = Date().timeIntervalSince(began)
 let sorted = times.sorted()
@@ -88,7 +121,8 @@ for i in 1..<max(1, sorted.count) { gaps.append(sorted[i] - sorted[i - 1]) }
 check(times.count == wantFrames, "decoded \(times.count) of \(wantFrames) frames (\(failedFrames) failed) in \(String(format: "%.2f", took)) s")
 check(times != sorted || true, "frames came \(times == sorted ? "already in display order" : "out of display order (sorted by the engine)")")
 check((gaps.min() ?? 0) > 0.001 && (gaps.max() ?? 1) < 0.2, "frame times evenly spaced (\(gaps.min() ?? 0) ... \(gaps.max() ?? 0))")
-check(format == kCVPixelFormatType_32BGRA, "frames are BGRA")
+check(format == (wantTransfer != 0 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA),
+      wantTransfer != 0 ? "frames are 10-bit YCbCr (for the tone mapper)" : "frames are BGRA")
 check(size == (Int(info.width), Int(info.height)), "frame size \(size)")
 check(abs(Double(audioFrames) / 48_000 - wantSeconds) < 0.15, "audio \(Double(audioFrames) / 48_000) s, first at \(audioFirst), ends at \(audioEnd)")
 check(peak > 0.05 && peak <= 1.5, "audio has signal (peak \(peak))")
@@ -111,7 +145,7 @@ check(keyAfterSeek && (afterSeek ?? 99) <= wantSeconds * 0.6 + 0.001, "after see
 sx_close(d)
 
 // ---- 2. the whole engine: clock, ordering, seek, end
-if arguments.count > 4 {
+if arguments.count > 6 {
     print("  -- engine")
     let engine = DirectEngine(url: path, start: 0)
     var shown: [Double] = []
@@ -133,6 +167,11 @@ if arguments.count > 4 {
     check(shown.count > 30, "frames shown in 2 s: \(shown.count)")
     check(state.time > 1.0 && state.time < 2.2, "clock at \(state.time) after 2 s")
     check(state.playing, "playing")
+    check(engine.subtitleTracks.count == wantSubtitles, "engine lists \(engine.subtitleTracks.count) subtitle tracks")
+    if wantSubtitles > 0 {
+        check(engine.subtitle(track: 0, at: 1.5) == "Hello there\nsecond line" && engine.subtitle(track: 0, at: 2.8).isEmpty,
+              "engine subtitle at 1.5 s: \(engine.subtitle(track: 0, at: 1.5))")
+    }
     last = state.time
 
     engine.setPlaying(false)

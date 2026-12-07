@@ -33,6 +33,22 @@ struct PlayerView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { controls.toggle() } }
 
+                if !model.subtitleText.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(model.subtitleText)
+                            .font(.system(size: 20, weight: .semibold))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(.white)
+                            .shadow(color: .black, radius: 1.5)
+                            .shadow(color: .black, radius: 1.5)
+                            .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, controls ? 96 : 28)
+                    }
+                    .allowsHitTesting(false)
+                }
+
                 if model.waiting && model.failure == nil {
                     ProgressView().controlSize(.large).tint(.white)
                 }
@@ -83,6 +99,28 @@ struct PlayerView: View {
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .foregroundStyle(model.beauty.enabled ? Color.black : Color.white)
                             .background(model.beauty.enabled ? Color.white : Color.white.opacity(0.2), in: Capsule())
+                    }
+                }
+                if !model.subtitleOptions.isEmpty {
+                    Menu {
+                        Button {
+                            model.chooseSubtitle(nil)
+                        } label: {
+                            if model.subtitle == nil { Label("Off", systemImage: "checkmark") } else { Text("Off") }
+                        }
+                        ForEach(model.subtitleOptions) { option in
+                            Button {
+                                model.chooseSubtitle(option)
+                            } label: {
+                                if option == model.subtitle {
+                                    Label(option.label, systemImage: "checkmark")
+                                } else {
+                                    Text(option.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: model.subtitle == nil ? "captions.bubble" : "captions.bubble.fill")
                     }
                 }
                 if model.options.count > 1 {

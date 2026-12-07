@@ -44,6 +44,8 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
     private var failure: String?
     private var detail = ""
     private var demux: OpaquePointer?
+    private var tracks: [SubtitleTrack] = []
+    private var cues: [[SubtitleCue]] = []      // per subtitle track, sorted by start
 
     init(url: String, start: Double) {
         var description = AudioStreamBasicDescription(
@@ -116,6 +118,44 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         lock.unlock()
         synchronizer.rate = 0
         audioRenderer.flush()
+    }
+
+    // MARK: Subtitles (any thread)
+
+    /// The text subtitle tracks inside the file (known once it is open).
+    var subtitleTracks: [SubtitleTrack] {
+        lock.lock()
+        defer { lock.unlock() }
+        return tracks
+    }
+
+    /// What track `track` shows at `time`, or "".
+    func subtitle(track: Int, at time: Double) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard cues.indices.contains(track) else { return "" }
+        return Subtitles.text(in: cues[track], at: time)
+    }
+
+    private func addSubtitle(_ packet: SXPacket, ass: [Bool]) {
+        let track = Int(packet.track)
+        guard let data = packet.data, packet.size > 0, ass.indices.contains(track) else { return }
+        let raw = String(decoding: UnsafeBufferPointer(start: data, count: Int(packet.size)), as: UTF8.self)
+        let text = Subtitles.clean(raw, ass: ass[track])
+        guard !text.isEmpty, packet.pts.isFinite else { return }
+        let cue = SubtitleCue(start: packet.pts, end: packet.pts + (packet.duration > 0 ? packet.duration : 4), text: text)
+        lock.lock()
+        defer { lock.unlock() }
+        guard cues.indices.contains(track) else { return }
+        var at = cues[track].count
+        while at > 0, cues[track][at - 1].start > cue.start { at -= 1 }
+        // read again after a seek: already there
+        var same = at
+        while same > 0, cues[track][same - 1].start == cue.start {
+            if cues[track][same - 1].text == cue.text { return }
+            same -= 1
+        }
+        cues[track].insert(cue, at: at)
     }
 
     // MARK: Frames (main thread)
@@ -198,7 +238,7 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         }
         guard let decoder = VideoDecoder(
             hevc: hevc, width: Int(info.width), height: Int(info.height),
-            record: Data(bytes: record, count: Int(info.extradata_size))) else {
+            record: Data(bytes: record, count: Int(info.extradata_size)), transfer: Int(info.transfer)) else {
             fail("The phone's decoder refused this video (\(videoName) \(info.width)x\(info.height)).")
             return
         }
@@ -208,12 +248,25 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         var parts = [DirectEngine.text(info.container).split(separator: ",").first.map(String.init) ?? "file"]
         var video = "\(videoName) \(info.width)x\(info.height)"
         if info.bit_depth > 8 { video += " \(info.bit_depth)-bit" }
+        if info.transfer != 0 { video += info.transfer == 2 ? " HDR (HLG), tone-mapped" : " HDR (PQ), tone-mapped" }
         if info.fps > 0 { video += String(format: " %.2f fps", info.fps) }
         parts.append(video)
         parts.append(audioName.isEmpty ? "no audio" : (hasAudio ? audioName : "\(audioName) (can't be decoded: silent)"))
         parts.append(decoder.hardware ? "hardware decoder" : "software decoder")
 
+        var found: [SubtitleTrack] = []
+        var ass: [Bool] = []
+        for index in 0..<Int(info.subtitle_tracks) {
+            var one = SXSubtitle()
+            guard sx_subtitle(d, Int32(index), &one) == 0 else { break }
+            found.append(SubtitleTrack(index: index, language: DirectEngine.text(one.language),
+                                       title: DirectEngine.text(one.title), codec: DirectEngine.text(one.codec)))
+            ass.append(one.ass != 0)
+        }
+
         lock.lock()
+        tracks = found
+        cues = Array(repeating: [], count: found.count)
         duration = info.duration
         capacity = Int(info.width) * Int(info.height) > 2_500_000 ? 6 : 10     // a 4K BGRA frame is 33 MB
         detail = parts.joined(separator: " · ")
@@ -284,6 +337,8 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
                     }
                 case 2:     // SX_AUDIO
                     if hasAudio { enqueueAudio(packet, next: &nextAudio, from: dropBefore) }
+                case 3:     // SX_SUBTITLE
+                    addSubtitle(packet, ass: ass)
                 case 0:     // SX_END
                     readEnd = true
                 case -2:    // SX_STOPPED

@@ -10,6 +10,15 @@ struct StreamOption: Identifiable, Hashable {
     var engine = false
 }
 
+/// A subtitle choice: a text track inside the file (the app's engine reads those) or a subtitle
+/// file Stash has for the scene.
+struct SubtitleOption: Identifiable, Hashable {
+    let id: String
+    let label: String
+    var track: Int?
+    var url: URL?
+}
+
 @MainActor
 @Observable
 final class PlayerModel {
@@ -37,6 +46,11 @@ final class PlayerModel {
     /// What the app's engine found in the file (container, codecs, decoder), or why it gave up.
     var engineNote = ""
 
+    /// Subtitles on offer for the current stream, the chosen one and the text to show now.
+    var subtitleOptions: [SubtitleOption] = []
+    var subtitle: SubtitleOption?
+    var subtitleText = ""
+
     /// Where the Metal renderer takes its frames from right now.
     @ObservationIgnored private(set) var frameSource: FrameSource?
 
@@ -50,8 +64,13 @@ final class PlayerModel {
     @ObservationIgnored private var totalPlayed = 0.0
     @ObservationIgnored private var counted = false
     @ObservationIgnored private var closed = false
+    @ObservationIgnored private let captionOptions: [SubtitleOption]
+    @ObservationIgnored private var captionCues: [SubtitleCue] = []
+    @ObservationIgnored private var captionLoad: Task<Void, Never>?
+    @ObservationIgnored private var embeddedTracks = 0
 
-    private static let tick = 0.25
+    private static let tick = 0.1
+    private static let subtitlesKey = "player.subtitles"
 
     /// `direct`: offer the app's own engine (it draws through Metal only).
     init(scene: StashScene, server: Server, direct: Bool) {
@@ -60,6 +79,8 @@ final class PlayerModel {
         self.duration = scene.duration
         self.options = PlayerModel.streams(for: scene, server: server, direct: direct)
         self.itemFrames = PlayerItemFrames(output: output)
+        self.captionOptions = PlayerModel.captions(for: scene, server: server)
+        self.subtitleOptions = captionOptions
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -106,9 +127,72 @@ final class PlayerModel {
         return original + engine + hls
     }
 
+    /// The subtitle files Stash has for the scene (SRT / WebVTT next to the video).
+    static func captions(for scene: StashScene, server: Server) -> [SubtitleOption] {
+        guard let base = scene.paths.caption, !base.isEmpty else { return [] }
+        var made: [SubtitleOption] = []
+        for caption in scene.captions ?? [] {
+            guard var parts = URLComponents(string: base) else { continue }
+            parts.queryItems = (parts.queryItems ?? []) + [
+                URLQueryItem(name: "lang", value: caption.languageCode),
+                URLQueryItem(name: "type", value: caption.captionType),
+            ]
+            guard let url = server.media(parts.string) else { continue }
+            let name = PlayerModel.language(caption.languageCode)
+            made.append(SubtitleOption(id: "caption:\(caption.languageCode):\(caption.captionType)",
+                                       label: "\(name) (\(caption.captionType))", url: url))
+        }
+        return made
+    }
+
+    static func language(_ code: String) -> String {
+        let trimmed = code.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty || trimmed == "00" || trimmed == "und" { return "Subtitles" }
+        return Locale.current.localizedString(forLanguageCode: trimmed) ?? trimmed
+    }
+
+    /// nil turns subtitles off. The choice of on or off is remembered for the next video.
+    func chooseSubtitle(_ option: SubtitleOption?) {
+        UserDefaults.standard.set(option != nil, forKey: PlayerModel.subtitlesKey)
+        apply(option)
+    }
+
+    private func apply(_ option: SubtitleOption?) {
+        subtitle = option
+        subtitleText = ""
+        captionCues = []
+        captionLoad?.cancel()
+        captionLoad = nil
+        guard let option, let url = option.url else { return }
+        let id = option.id
+        captionLoad = Task { [weak self] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
+            let cues = Subtitles.parse(data)
+            guard let self, !Task.isCancelled, self.subtitle?.id == id else { return }
+            self.captionCues = cues
+        }
+    }
+
+    /// The file's own subtitle tracks appear once the engine has opened it.
+    private func refreshSubtitleOptions(_ tracks: [SubtitleTrack]) {
+        embeddedTracks = tracks.count
+        let embedded = tracks.map { track -> SubtitleOption in
+            var label = PlayerModel.language(track.language)
+            if !track.title.isEmpty { label += " · \(track.title)" }
+            return SubtitleOption(id: "track:\(track.index)", label: "\(label) (in the file)", track: track.index)
+        }
+        subtitleOptions = embedded + captionOptions
+        if let chosen = subtitle, !subtitleOptions.contains(chosen) { apply(nil) }
+        // subtitles were on last time: turn the first one on
+        if subtitle == nil, UserDefaults.standard.bool(forKey: PlayerModel.subtitlesKey), let first = subtitleOptions.first {
+            apply(first)
+        }
+    }
+
     func load(_ option: StreamOption, at start: Double) {
         engine?.close()
         engine = nil
+        refreshSubtitleOptions([])
         ready = nil
         if let old = player.currentItem, old.outputs.contains(output) { old.remove(output) }
         metalFrames = false
@@ -207,6 +291,8 @@ final class PlayerModel {
             playing = state.playing
             waiting = state.waiting
             if engineNote != state.detail { engineNote = state.detail }
+            let tracks = engine.subtitleTracks
+            if tracks.count != embeddedTracks { refreshSubtitleOptions(tracks) }
         } else {
             let now = player.currentTime().seconds
             if now.isFinite, player.currentItem != nil { time = now }
@@ -224,6 +310,15 @@ final class PlayerModel {
                 }
             }
         }
+        var showing = ""
+        if let subtitle {
+            if let track = subtitle.track {
+                showing = engine?.subtitle(track: track, at: time) ?? ""
+            } else {
+                showing = Subtitles.text(in: captionCues, at: time)
+            }
+        }
+        if showing != subtitleText { subtitleText = showing }
         if playing {
             played += PlayerModel.tick
             sinceSave += PlayerModel.tick
@@ -257,6 +352,7 @@ final class PlayerModel {
         timer?.invalidate()
         timer = nil
         ready = nil
+        captionLoad?.cancel()
         if let item = player.currentItem, item.outputs.contains(output) { item.remove(output) }
         player.replaceCurrentItem(with: nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

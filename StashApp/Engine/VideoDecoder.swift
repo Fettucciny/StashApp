@@ -9,17 +9,29 @@ protocol FrameSource: AnyObject {
     func nextFrame() -> CVPixelBuffer?
 }
 
-/// H.264 / HEVC through the device's own decoder (VideoToolbox), straight into BGRA buffers the
-/// Metal renderer can use as textures. Frames come out in decoding order; the engine sorts them.
+/// H.264 / HEVC through the device's own decoder (VideoToolbox), straight into buffers the Metal
+/// renderer can use as textures: BGRA for ordinary video, 10-bit YCbCr for HDR (which
+/// `HDRConverter` then tone-maps). Frames come out in decoding order; the engine sorts them.
 final class VideoDecoder {
     let format: CMVideoFormatDescription
+    /// 0: ordinary video, 1: HDR PQ, 2: HDR HLG.
+    let transfer: Int
     private var session: VTDecompressionSession?
     private(set) var hardware = false
 
     /// `record` is the file's avcC / hvcC setup record.
-    init?(hevc: Bool, width: Int, height: Int, record: Data) {
+    init?(hevc: Bool, width: Int, height: Int, record: Data, transfer: Int = 0) {
+        self.transfer = transfer
         let atoms: [CFString: Any] = [(hevc ? "hvcC" : "avcC") as CFString: record as CFData]
-        let extensions: [CFString: Any] = [kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms]
+        var extensions: [CFString: Any] = [kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms]
+        if transfer != 0 {
+            // said outright, so every decoded frame carries it for the converter
+            extensions[kCMFormatDescriptionExtension_ColorPrimaries] = kCMFormatDescriptionColorPrimaries_ITU_R_2020
+            extensions[kCMFormatDescriptionExtension_YCbCrMatrix] = kCMFormatDescriptionYCbCrMatrix_ITU_R_2020
+            extensions[kCMFormatDescriptionExtension_TransferFunction] = transfer == 2
+                ? kCMFormatDescriptionTransferFunction_ITU_R_2100_HLG
+                : kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ
+        }
         var made: CMVideoFormatDescription?
         let status = CMVideoFormatDescriptionCreate(
             allocator: kCFAllocatorDefault,
@@ -39,7 +51,8 @@ final class VideoDecoder {
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         let buffers: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferPixelFormatTypeKey: transfer != 0
+                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
         var made: VTDecompressionSession?

@@ -16,11 +16,19 @@ struct StashScene: Decodable, Identifiable, Hashable {
     var performers: [Item]
     var tags: [Item]
     var sceneStreams: [Stream]
+    var captions: [Caption]?
 
     struct Paths: Decodable {
         var screenshot: String?
         var preview: String?
         var stream: String?
+        var caption: String?
+    }
+
+    /// A subtitle file Stash found next to the video.
+    struct Caption: Decodable, Hashable {
+        var languageCode: String
+        var captionType: String
     }
 
     struct VideoFile: Decodable {
@@ -58,7 +66,8 @@ struct StashScene: Decodable, Identifiable, Hashable {
 
     static let fields = """
     id title date details rating100 o_counter play_count resume_time
-    paths { screenshot preview stream }
+    paths { screenshot preview stream caption }
+    captions { language_code caption_type }
     files { basename duration width height video_codec audio_codec format frame_rate bit_rate }
     studio { id name image_path }
     performers { id name image_path }

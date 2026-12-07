@@ -9,6 +9,7 @@ on:
     paths:
       - "StashApp/Engine/**"
       - "tools/engine_test/**"
+      - "tools/hdr_test/**"
       - ".github/workflows/engine-test.yml"
   workflow_dispatch:
 
@@ -28,7 +29,15 @@ jobs:
         run: |
           mkdir -p t
           SRC="-f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100"
+          printf '1\n00:00:01,000 --> 00:00:02,500\n<i>Hello</i> there\nsecond line\n\n2\n00:00:03,000 --> 00:00:04,000\n{\\an8}字幕 3\n' > t/subs.srt
           ffmpeg -v error $SRC -t 6 -c:v libx265 -pix_fmt yuv420p10le -x265-params log-level=error -c:a eac3 -ac 6 t/hevc10_eac3.mkv
+          ffmpeg -v error $SRC -i t/subs.srt -t 6 -map 0:v -map 1:a -map 2 -map 2 -c:v libx265 -pix_fmt yuv420p10le \
+            -x265-params "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc" \
+            -color_primaries bt2020 -color_trc smpte2084 -colorspace bt2020nc \
+            -c:a aac -c:s:0 srt -c:s:1 ass -metadata:s:s:0 language=chi -metadata:s:s:1 title=Styled t/hdr_pq_subs.mkv
+          ffmpeg -v error $SRC -t 6 -c:v libx265 -pix_fmt yuv420p10le \
+            -x265-params "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc" \
+            -color_primaries bt2020 -color_trc arib-std-b67 -colorspace bt2020nc -c:a aac t/hdr_hlg.mkv
           ffmpeg -v error $SRC -t 6 -c:v libx264 -bf 3 -c:a aac t/h264_aac.mkv
           ffmpeg -v error $SRC -t 6 -c:v libx265 -x265-params log-level=error -tag:v hvc1 -c:a ac3 t/hevc_ac3.mp4
           ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a dca -strict -2 -ar 48000 -ac 2 t/h264_dts.mkv
@@ -41,17 +50,25 @@ jobs:
           FF=$(brew --prefix ffmpeg)
           clang -O2 -c StashApp/Engine/demux.c -I"$FF/include" -o demux.o
           swiftc -O -import-objc-header StashApp/Engine/StashApp-Bridging-Header.h \
-            StashApp/Engine/VideoDecoder.swift StashApp/Engine/DirectEngine.swift tools/engine_test/main.swift \
+            StashApp/Engine/VideoDecoder.swift StashApp/Engine/DirectEngine.swift StashApp/Engine/Subtitles.swift \
+            tools/engine_test/main.swift \
             demux.o -I"$FF/include" -L"$FF/lib" -lavformat -lavcodec -lswresample -lavutil \
             -o engine_test
+          # the HDR tone mapper, on the runner's GPU
+          xcrun -sdk macosx metal -c StashApp/Engine/EngineShaders.metal -o engine.air
+          xcrun -sdk macosx metallib engine.air -o engine.metallib
+          swiftc -O StashApp/Engine/HDRConverter.swift tools/hdr_test/main.swift -o hdr_test
 
       - name: Run
         run: |
           status=0
-          ./engine_test t/hevc10_eac3.mkv 180 6 play || status=1
-          ./engine_test t/h264_aac.mkv 180 6 play || status=1
-          ./engine_test t/hevc_ac3.mp4 180 6 || status=1
-          ./engine_test t/h264_dts.mkv 180 6 || status=1
-          ./engine_test t/h264_flac.mkv 180 6 || status=1
-          ./engine_test t/h264_opus.mkv 180 6 || status=1
+          ./hdr_test engine.metallib || status=1
+          ./engine_test t/hdr_pq_subs.mkv 180 6 2 1 play || status=1
+          ./engine_test t/hdr_hlg.mkv 180 6 0 2 || status=1
+          ./engine_test t/hevc10_eac3.mkv 180 6 0 0 play || status=1
+          ./engine_test t/h264_aac.mkv 180 6 0 0 play || status=1
+          ./engine_test t/hevc_ac3.mp4 180 6 0 0 || status=1
+          ./engine_test t/h264_dts.mkv 180 6 0 0 || status=1
+          ./engine_test t/h264_flac.mkv 180 6 0 0 || status=1
+          ./engine_test t/h264_opus.mkv 180 6 0 0 || status=1
           exit $status

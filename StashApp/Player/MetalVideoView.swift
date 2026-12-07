@@ -2,6 +2,12 @@ import AVFoundation
 import MetalKit
 import SwiftUI
 
+/// Carries values the compiler can't check into a closure that runs later.
+struct Unchecked<T>: @unchecked Sendable {
+    let value: T
+    init(_ value: T) { self.value = value }
+}
+
 /// Apple's player as a frame source.
 final class PlayerItemFrames: FrameSource {
     let output: AVPlayerItemVideoOutput
@@ -33,6 +39,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     private let beauty: BeautyEngine?
     private let onFrame: () -> Void
     private var cache: CVMetalTextureCache?
+    private let hdr: HDRConverter?
     private var frame: CVMetalTexture?      // keeps the pixel buffer alive while its texture is shown
     private var texture: MTLTexture?
     private var work: [MTLTexture] = []     // four half-size float textures: pair A (0, 1), pair B (2, 3)
@@ -74,6 +81,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         self.coeff = pipeline("beauty_coeff", pair)
         self.finish = pipeline("beauty_final", [.bgra8Unorm])
         self.source = source
+        self.hdr = HDRConverter(device: device, library: library)
         self.beauty = beauty
         self.onFrame = onFrame
         super.init()
@@ -84,7 +92,27 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         var fresh = false
-        if let buffer = source()?.nextFrame(), let cache {
+        var started: MTLCommandBuffer?      // already holds the HDR conversion of this frame
+        let incoming = source()?.nextFrame()
+        if let buffer = incoming, let cache, HDRConverter.isHDR(buffer) {
+            // HDR: tone-map into an ordinary frame first; everything after works on that
+            if let hdr, let commands = queue.makeCommandBuffer() {
+                if let converted = hdr.convert(buffer, cache: cache, commands: commands) {
+                    frame = converted.holder
+                    texture = converted.texture
+                    onFrame()
+                    fresh = true
+                    if let beauty, beauty.enabled {
+                        // the analysis reads the converted frame from memory: only once the GPU has written it
+                        let box = Unchecked((converted.buffer, device))
+                        commands.addCompletedHandler { _ in
+                            Task { @MainActor in beauty.submit(box.value.0, device: box.value.1) }
+                        }
+                    }
+                }
+                started = commands
+            }
+        } else if let buffer = incoming, let cache {
             var made: CVMetalTexture?
             CVMetalTextureCacheCreateTextureFromImage(
                 kCFAllocatorDefault, cache, buffer, nil, .bgra8Unorm,
@@ -101,13 +129,19 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         // The display refreshes more often than most videos have frames: with no new frame, no
         // new masks and the same size, what is on screen is already right.
         let version = beauty?.version ?? 0
-        if !fresh, version == drawnVersion, view.drawableSize == drawnSize { return }
+        if !fresh, version == drawnVersion, view.drawableSize == drawnSize {
+            started?.commit()
+            return
+        }
         drawnVersion = version
         drawnSize = view.drawableSize
 
         guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let commands = queue.makeCommandBuffer() else { return }
+              let commands = started ?? queue.makeCommandBuffer() else {
+            started?.commit()
+            return
+        }
 
         var filtered = false
         if let texture, let beauty, beauty.enabled, let masks = beauty.maskTexture, let region = beauty.region,

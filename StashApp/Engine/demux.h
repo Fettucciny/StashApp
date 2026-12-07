@@ -19,6 +19,8 @@ typedef struct {
     int packaged;               // 1: the codec setup is an avcC/hvcC record (what the phone's decoder takes)
     const uint8_t *extradata;   // that record
     int extradata_size;
+    int transfer;               // 0: ordinary (SDR) video, 1: HDR PQ (HDR10), 2: HDR HLG
+    int subtitle_tracks;        // text subtitle tracks (see sx_subtitle)
     int has_audio;              // 1: an audio track is being decoded
     int audio_tracks;           // how many the file has
     char container[32];
@@ -26,13 +28,22 @@ typedef struct {
     char audio_name[32];        // set even when it can't be decoded
 } SXInfo;
 
-enum { SX_END = 0, SX_VIDEO = 1, SX_AUDIO = 2, SX_ERROR = -1, SX_STOPPED = -2 };
+enum { SX_END = 0, SX_VIDEO = 1, SX_AUDIO = 2, SX_SUBTITLE = 3, SX_ERROR = -1, SX_STOPPED = -2 };
 
 typedef struct {
-    const uint8_t *data;        // video: one access unit; audio: interleaved float32 stereo. Valid until the next call.
+    char language[16];          // as the file gives it ("eng", "chi", ...), may be empty
+    char title[64];
+    char codec[16];
+    int ass;                    // 1: the text is an ASS dialogue line (fields before the text, override tags in braces)
+} SXSubtitle;
+
+typedef struct {
+    const uint8_t *data;        // video: one access unit; audio: interleaved float32 stereo; subtitle: UTF-8 text.
+                                // Valid until the next call.
     int size;                   // bytes
     int frames;                 // audio: sample frames
     int key;                    // video: a key frame
+    int track;                  // subtitle: which of the subtitle tracks
     double pts, dts, duration;  // seconds from the start of the file (pts of the first sample for audio)
 } SXPacket;
 
@@ -41,6 +52,8 @@ typedef struct {
 
 SXDemux *sx_open(const char *url, char *error, int error_size);
 const SXInfo *sx_info(const SXDemux *d);
+/// Describes subtitle track `index` (0 ..< subtitle_tracks). 0 on success.
+int sx_subtitle(const SXDemux *d, int index, SXSubtitle *out);
 /// The next piece: SX_VIDEO, SX_AUDIO, SX_END, or an error.
 int sx_read(SXDemux *d, SXPacket *out);
 /// Moves to the key frame at or before `seconds`. 0 on success.
