@@ -43,6 +43,8 @@ final class PlayerModel {
     /// True once the Metal renderer has received a frame of the current stream. Until then the
     /// player shows Apple's own video layer, so a stream Metal gets no frames from still plays.
     var metalFrames = false
+    /// Why the Metal renderer can't show the frames it gets, when that happens.
+    var renderNote = ""
     /// What the app's engine found in the file (container, codecs, decoder), or why it gave up.
     var engineNote = ""
 
@@ -196,6 +198,7 @@ final class PlayerModel {
         ready = nil
         if let old = player.currentItem, old.outputs.contains(output) { old.remove(output) }
         metalFrames = false
+        renderNote = ""
         current = option
         failure = nil
         beauty.reset()

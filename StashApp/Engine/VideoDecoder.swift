@@ -10,18 +10,22 @@ protocol FrameSource: AnyObject {
 }
 
 /// H.264 / HEVC through the device's own decoder (VideoToolbox), straight into buffers the Metal
-/// renderer can use as textures: BGRA for ordinary video, 10-bit YCbCr for HDR (which
-/// `HDRConverter` then tone-maps). Frames come out in decoding order; the engine sorts them.
+/// renderer can use as textures: BGRA for 8-bit video, and for 10-bit video (HDR or not) the
+/// decoder's own 10-bit YCbCr, which `HDRConverter` turns into BGRA (asking the decoder for BGRA
+/// from a 10-bit source gave no usable frames on an iPhone). Frames come out in decoding order;
+/// the engine sorts them.
 final class VideoDecoder {
     let format: CMVideoFormatDescription
     /// 0: ordinary video, 1: HDR PQ, 2: HDR HLG.
     let transfer: Int
+    let tenBit: Bool
     private var session: VTDecompressionSession?
     private(set) var hardware = false
 
     /// `record` is the file's avcC / hvcC setup record.
-    init?(hevc: Bool, width: Int, height: Int, record: Data, transfer: Int = 0) {
+    init?(hevc: Bool, width: Int, height: Int, record: Data, transfer: Int = 0, tenBit: Bool = false) {
         self.transfer = transfer
+        self.tenBit = tenBit || transfer != 0
         let atoms: [CFString: Any] = [(hevc ? "hvcC" : "avcC") as CFString: record as CFData]
         var extensions: [CFString: Any] = [kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms]
         if transfer != 0 {
@@ -51,7 +55,7 @@ final class VideoDecoder {
         if let session { VTDecompressionSessionInvalidate(session) }
         session = nil
         let buffers: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: transfer != 0
+            kCVPixelBufferPixelFormatTypeKey: tenBit
                 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey: true,
         ]

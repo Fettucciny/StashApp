@@ -4,6 +4,10 @@ import SwiftUI
 struct StashAppMain: App {
     @State private var model = AppModel()
 
+    init() {
+        PrivacyShield.shared.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()
@@ -19,6 +23,9 @@ struct RootView: View {
 
     var body: some View {
         content
+            // nothing of the library shows before the first unlock (the cover's window can only
+            // go up once the app's scene is running)
+            .opacity(PrivacyShield.shared.locked ? 0 : 1)
             .preferredColorScheme(AppTheme.scheme(appTheme))
             .task { await model.pickAddress() }
             .onChange(of: phase) { _, now in

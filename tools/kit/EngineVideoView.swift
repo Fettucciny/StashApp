@@ -45,7 +45,7 @@ final class EngineRenderer: NSObject, MTKViewDelegate {
         var fresh = false
         var started: MTLCommandBuffer?
         if let buffer = source()?.nextFrame(), let cache {
-            if HDRConverter.isHDR(buffer) {
+            if HDRConverter.handles(buffer) {
                 if let hdr, let commands = queue.makeCommandBuffer() {
                     if let converted = hdr.convert(buffer, cache: cache, commands: commands) {
                         holder = converted.holder

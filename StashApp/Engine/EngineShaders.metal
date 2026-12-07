@@ -1,9 +1,10 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// HDR video (10-bit YCbCr, BT.2020, PQ or HLG) -> ordinary video (8-bit RGB, BT.709) for an
-// ordinary screen and for everything downstream that expects ordinary video.
-//   1. YCbCr -> R'G'B' (BT.2020 non-constant luminance)
+// Decoded video as the decoder stores it (two planes: luma, and chroma at half size; 8 or 10 bit)
+// -> ordinary 8-bit RGB for the screen and for everything downstream.
+// Ordinary video only needs the YCbCr -> RGB step. HDR video (BT.2020, PQ or HLG) goes on:
+//   1. YCbCr -> R'G'B'
 //   2. undo the transfer curve -> light in nits (PQ: absolute; HLG: for a 1000-nit display)
 //   3. tone map: unchanged up to 60% of SDR white, then a smooth shoulder that brings the
 //      highlights (up to 1000 nits) into what is left; applied to the largest channel so hue stays
@@ -24,8 +25,10 @@ vertex EngineVertex engine_vertex(uint vid [[vertex_id]]) {
 }
 
 struct HDRParams {
-    int mode;          // 1: PQ, 2: HLG
-    int fullRange;     // 0: video range (64-940 / 64-960 of 1023), 1: full range
+    int mode;          // 0: ordinary video, 1: HDR PQ, 2: HDR HLG
+    int fullRange;     // 0: video range (16-235 of 255, 64-940 of 1023), 1: full range
+    int bits;          // 8 or 10
+    int matrix;        // YCbCr flavour: 0 BT.709, 1 BT.601, 2 BT.2020
     float peak;        // brightest input the shoulder still tells apart, in nits (1000)
     float white;       // nits shown as SDR white (203, the HDR reference white)
 };
@@ -52,31 +55,41 @@ fragment float4 hdr_to_sdr(EngineVertex in [[stage_in]],
                            texture2d<float> chroma [[texture(1)]],
                            constant HDRParams &p [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    // the 10 bits sit at the top of 16: a sample reads as code * 64 / 65535, wanted is code / 1023
-    const float scale = 65535.0 / 65472.0;
+    bool deep = p.bits > 8;
+    // 10 bits sit at the top of 16: a sample reads as code * 64 / 65535, wanted is code / 1023
+    float scale = deep ? 65535.0 / 65472.0 : 1.0;
+    float top = deep ? 1023.0 : 255.0;
     float y = luma.sample(s, in.uv).r * scale;
     float2 c = chroma.sample(s, in.uv).rg * scale;
     if (p.fullRange == 0) {
-        y = (y - 64.0 / 1023.0) * (1023.0 / 876.0);
-        c = (c - 512.0 / 1023.0) * (1023.0 / 896.0);
+        y = (y - (deep ? 64.0 : 16.0) / top) * (top / (deep ? 876.0 : 219.0));
+        c = (c - (deep ? 512.0 : 128.0) / top) * (top / (deep ? 896.0 : 224.0));
     } else {
-        c = c - 512.0 / 1023.0;
+        c = c - (deep ? 512.0 : 128.0) / top;
     }
-    float3 rgb = float3(y + 1.4746 * c.y,
-                        y - 0.16455 * c.x - 0.57135 * c.y,
-                        y + 1.8814 * c.x);
+    float3 rgb;
+    if (p.matrix == 2) {
+        rgb = float3(y + 1.4746 * c.y, y - 0.16455 * c.x - 0.57135 * c.y, y + 1.8814 * c.x);
+    } else if (p.matrix == 1) {
+        rgb = float3(y + 1.402 * c.y, y - 0.34414 * c.x - 0.71414 * c.y, y + 1.772 * c.x);
+    } else {
+        rgb = float3(y + 1.5748 * c.y, y - 0.18732 * c.x - 0.46812 * c.y, y + 1.8556 * c.x);
+    }
+    if (p.mode == 0) {
+        return float4(clamp(rgb, 0.0, 1.0), 1);
+    }
 
     float3 nits = p.mode == 2 ? hlg_to_nits(rgb) : pq_to_nits(rgb);
 
     // in units of SDR white
     float3 x = nits / p.white;
-    float top = max(p.peak / p.white, 1.5);
+    float peak = max(p.peak / p.white, 1.5);
     const float knee = 0.6;
     float m = max(max(x.r, x.g), max(x.b, 1e-6));
     if (m > knee) {
         // t / (t + a) shoulder, scaled to reach 1 at the peak and to leave the knee at slope 1
-        float a = (1.0 - knee) / (top - 1.0);
-        float t = clamp((m - knee) / (top - knee), 0.0, 1.0);
+        float a = (1.0 - knee) / (peak - 1.0);
+        float t = clamp((m - knee) / (peak - knee), 0.0, 1.0);
         float mapped = knee + (1.0 - knee) * t * (1.0 + a) / (t + a);
         x *= mapped / m;
     }

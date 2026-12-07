@@ -81,6 +81,7 @@ struct SettingsView: View {
     @State private var version: String?
     @AppStorage(AppTheme.key) private var appTheme = 0
     @State private var away = ""
+    @AppStorage(PrivacyShield.key) private var requireUnlock = true
     private var models: ModelStore { ModelStore.shared }
 
     var body: some View {
@@ -112,6 +113,14 @@ struct SettingsView: View {
                     Text("Light").tag(2)
                 }
                 .pickerStyle(.segmented)
+            }
+            Section {
+                Toggle("Require Face ID", isOn: $requireUnlock)
+                    .onChange(of: requireUnlock) { _, _ in PrivacyShield.shared.settingChanged() }
+            } header: {
+                Text("Privacy")
+            } footer: {
+                Text("Asks for Face ID (or the device passcode) when the app opens and when it comes back from the background. The app is always blurred in the app switcher.")
             }
             Section {
                 Toggle("Metal video renderer", isOn: Binding(get: { model.useMetal }, set: { model.setMetal($0) }))

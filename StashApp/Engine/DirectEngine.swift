@@ -238,7 +238,8 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         }
         guard let decoder = VideoDecoder(
             hevc: hevc, width: Int(info.width), height: Int(info.height),
-            record: Data(bytes: record, count: Int(info.extradata_size)), transfer: Int(info.transfer)) else {
+            record: Data(bytes: record, count: Int(info.extradata_size)), transfer: Int(info.transfer),
+            tenBit: info.bit_depth > 8) else {
             fail("The phone's decoder refused this video (\(videoName) \(info.width)x\(info.height)).")
             return
         }

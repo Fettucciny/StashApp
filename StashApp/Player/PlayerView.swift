@@ -23,8 +23,12 @@ struct PlayerView: View {
                     LayerVideoView(player: model.player)
                         .opacity(app.useMetal && model.metalFrames ? 0 : 1)
                     if app.useMetal {
-                        MetalVideoView(source: { model.frameSource }, beauty: model.beauty) {
-                            if !model.metalFrames { model.metalFrames = true }
+                        MetalVideoView(source: { model.frameSource }, beauty: model.beauty) { problem in
+                            if let problem {
+                                if model.renderNote != problem { model.renderNote = problem }
+                            } else if !model.metalFrames {
+                                model.metalFrames = true
+                            }
                         }
                         .opacity(model.metalFrames ? 1 : 0)
                     }
@@ -73,8 +77,9 @@ struct PlayerView: View {
             }
         }
         .onChange(of: phase) { _, now in
-            // the app's own engine can't decode or draw in the background
-            if now == .background, model?.current?.engine == true { model?.pause() }
+            // the app's own engine can't decode or draw in the background, and nothing should
+            // keep playing behind the lock
+            if now == .background { model?.pause() }
         }
         .onDisappear { model?.close() }
     }
@@ -152,6 +157,14 @@ struct PlayerView: View {
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
+
+            if !model.renderNote.isEmpty {
+                Text("Renderer: " + model.renderNote)
+                    .font(.caption2)
+                    .foregroundStyle(.yellow)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
 
             if !model.engineNote.isEmpty {
                 Text(model.engineNote)

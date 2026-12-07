@@ -37,7 +37,8 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     private let finish: MTLRenderPipelineState?
     private let source: () -> FrameSource?
     private let beauty: BeautyEngine?
-    private let onFrame: () -> Void
+    /// Called for every frame: nil when it is on its way to the screen, or why it can't be shown.
+    private let onFrame: (String?) -> Void
     private var cache: CVMetalTextureCache?
     private let hdr: HDRConverter?
     private var frame: CVMetalTexture?      // keeps the pixel buffer alive while its texture is shown
@@ -60,7 +61,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         var rosy: Float
     }
 
-    init?(source: @escaping () -> FrameSource?, beauty: BeautyEngine?, onFrame: @escaping () -> Void) {
+    init?(source: @escaping () -> FrameSource?, beauty: BeautyEngine?, onFrame: @escaping (String?) -> Void) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary() else { return nil }
@@ -94,13 +95,14 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         var fresh = false
         var started: MTLCommandBuffer?      // already holds the HDR conversion of this frame
         let incoming = source()?.nextFrame()
-        if let buffer = incoming, let cache, HDRConverter.isHDR(buffer) {
-            // HDR: tone-map into an ordinary frame first; everything after works on that
+        if let buffer = incoming, let cache, HDRConverter.handles(buffer) {
+            // the decoder's own YCbCr (10-bit video, HDR): make an ordinary frame of it first
+            // (tone-mapped if HDR); everything after works on that
             if let hdr, let commands = queue.makeCommandBuffer() {
                 if let converted = hdr.convert(buffer, cache: cache, commands: commands) {
                     frame = converted.holder
                     texture = converted.texture
-                    onFrame()
+                    onFrame(nil)
                     fresh = true
                     if let beauty, beauty.enabled {
                         // the analysis reads the converted frame from memory: only once the GPU has written it
@@ -109,8 +111,12 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
                             Task { @MainActor in beauty.submit(box.value.0, device: box.value.1) }
                         }
                     }
+                } else {
+                    onFrame("a \(HDRConverter.name(of: buffer)) frame couldn't be converted")
                 }
                 started = commands
+            } else {
+                onFrame("no converter for \(HDRConverter.name(of: buffer)) frames")
             }
         } else if let buffer = incoming, let cache {
             var made: CVMetalTexture?
@@ -120,7 +126,9 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             if let made, let fresh = CVMetalTextureGetTexture(made) {
                 frame = made
                 texture = fresh
-                onFrame()
+                onFrame(nil)
+            } else {
+                onFrame("frames arrive as \(HDRConverter.name(of: buffer)), which Metal didn't take")
             }
             fresh = true
             beauty?.submit(buffer, device: device)
@@ -249,7 +257,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 struct MetalVideoView: UIViewRepresentable {
     let source: () -> FrameSource?
     let beauty: BeautyEngine?
-    let onFrame: () -> Void
+    let onFrame: (String?) -> Void
 
     func makeCoordinator() -> VideoRenderer? { VideoRenderer(source: source, beauty: beauty, onFrame: onFrame) }
 

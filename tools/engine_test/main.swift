@@ -61,7 +61,7 @@ var subtitleLines: [[String]] = Array(repeating: [], count: subtitleAss.count)
 guard let record = info.extradata,
       let decoder = VideoDecoder(hevc: info.video_codec == 2, width: Int(info.width), height: Int(info.height),
                                  record: Data(bytes: record, count: Int(info.extradata_size)),
-                                 transfer: Int(info.transfer)) else {
+                                 transfer: Int(info.transfer), tenBit: info.bit_depth > 8) else {
     print("  FAIL the decoder refused the format")
     exit(1)
 }
@@ -121,8 +121,8 @@ for i in 1..<max(1, sorted.count) { gaps.append(sorted[i] - sorted[i - 1]) }
 check(times.count == wantFrames, "decoded \(times.count) of \(wantFrames) frames (\(failedFrames) failed) in \(String(format: "%.2f", took)) s")
 check(times != sorted || true, "frames came \(times == sorted ? "already in display order" : "out of display order (sorted by the engine)")")
 check((gaps.min() ?? 0) > 0.001 && (gaps.max() ?? 1) < 0.2, "frame times evenly spaced (\(gaps.min() ?? 0) ... \(gaps.max() ?? 0))")
-check(format == (wantTransfer != 0 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA),
-      wantTransfer != 0 ? "frames are 10-bit YCbCr (for the tone mapper)" : "frames are BGRA")
+check(format == (decoder.tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA),
+      decoder.tenBit ? "frames are 10-bit YCbCr (for the converter)" : "frames are BGRA")
 check(size == (Int(info.width), Int(info.height)), "frame size \(size)")
 check(abs(Double(audioFrames) / 48_000 - wantSeconds) < 0.15, "audio \(Double(audioFrames) / 48_000) s, first at \(audioFirst), ends at \(audioEnd)")
 check(peak > 0.05 && peak <= 1.5, "audio has signal (peak \(peak))")

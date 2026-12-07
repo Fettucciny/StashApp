@@ -65,8 +65,8 @@ engine.close()                               // always, when done
 
 `state` is a snapshot: poll it (StashApp does, ten times a second). `failure` is set when the
 file can't be played by this engine; nothing is thrown. `nextFrame()` returns BGRA frames for
-ordinary video and 10-bit two-plane frames for HDR (`HDRConverter.isHDR`), which
-`HDRConverter.convert` turns into BGRA.
+8-bit video and 10-bit two-plane YCbCr frames for 10-bit video, HDR or not
+(`HDRConverter.handles`), which `HDRConverter.convert` turns into BGRA (tone-mapped if HDR).
 
 ## Limits worth knowing
 

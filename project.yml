@@ -28,6 +28,7 @@ targets:
         UILaunchScreen: {}
         ITSAppUsesNonExemptEncryption: false
         NSLocalNetworkUsageDescription: Connects to your Stash server on your home network.
+        NSFaceIDUsageDescription: Unlocks the app.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true       # Stash at home is plain http on a LAN address
         UISupportedInterfaceOrientations:
