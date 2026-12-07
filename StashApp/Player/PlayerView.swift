@@ -17,11 +17,15 @@ struct PlayerView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let model {
-                Group {
+                ZStack {
+                    // Apple's layer shows until Metal has a frame of this stream (and whenever it has none)
+                    LayerVideoView(player: model.player)
+                        .opacity(app.useMetal && model.metalFrames ? 0 : 1)
                     if app.useMetal {
-                        MetalVideoView(output: model.output, beauty: model.beauty)
-                    } else {
-                        LayerVideoView(player: model.player)
+                        MetalVideoView(output: model.output, beauty: model.beauty) {
+                            if !model.metalFrames { model.metalFrames = true }
+                        }
+                        .opacity(model.metalFrames ? 1 : 0)
                     }
                 }
                 .ignoresSafeArea()
@@ -99,6 +103,12 @@ struct PlayerView: View {
             }
             .padding()
             .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
+
+            Text("\(model.current?.label ?? "no stream") · \(app.useMetal ? (model.metalFrames ? "Metal" : "standard layer (no Metal frames yet)") : "standard layer")")
+                .font(.caption2)
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal)
 
             if !model.beauty.status.isEmpty {
                 Text(model.beauty.status)

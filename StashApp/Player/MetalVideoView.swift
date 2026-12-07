@@ -16,6 +16,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     private let finish: MTLRenderPipelineState?
     private let output: AVPlayerItemVideoOutput
     private let beauty: BeautyEngine?
+    private let onFrame: () -> Void
     private var cache: CVMetalTextureCache?
     private var frame: CVMetalTexture?      // keeps the pixel buffer alive while its texture is shown
     private var texture: MTLTexture?
@@ -34,7 +35,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         var rosy: Float
     }
 
-    init?(output: AVPlayerItemVideoOutput, beauty: BeautyEngine?) {
+    init?(output: AVPlayerItemVideoOutput, beauty: BeautyEngine?, onFrame: @escaping () -> Void) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary() else { return nil }
@@ -56,6 +57,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         self.finish = pipeline("beauty_final", [.bgra8Unorm])
         self.output = output
         self.beauty = beauty
+        self.onFrame = onFrame
         super.init()
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
     }
@@ -74,6 +76,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             if let made, let fresh = CVMetalTextureGetTexture(made) {
                 frame = made
                 texture = fresh
+                onFrame()
             }
             beauty?.submit(buffer, device: device)
         }
@@ -178,8 +181,9 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 struct MetalVideoView: UIViewRepresentable {
     let output: AVPlayerItemVideoOutput
     let beauty: BeautyEngine?
+    let onFrame: () -> Void
 
-    func makeCoordinator() -> VideoRenderer? { VideoRenderer(output: output, beauty: beauty) }
+    func makeCoordinator() -> VideoRenderer? { VideoRenderer(output: output, beauty: beauty, onFrame: onFrame) }
 
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: context.coordinator?.device)

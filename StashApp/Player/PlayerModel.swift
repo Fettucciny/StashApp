@@ -29,9 +29,13 @@ final class PlayerModel {
     var playing = false
     var waiting = true
     var failure: String?
+    /// True once the Metal renderer has received a frame of the current stream. Until then the
+    /// player shows Apple's own video layer, so a stream Metal gets no frames from still plays.
+    var metalFrames = false
 
     @ObservationIgnored private let server: Server
     @ObservationIgnored private var observer: Any?
+    @ObservationIgnored private var ready: NSKeyValueObservation?
     @ObservationIgnored private var played = 0.0          // seconds actually played since the last save
     @ObservationIgnored private var sinceSave = 0.0
     @ObservationIgnored private var totalPlayed = 0.0
@@ -91,8 +95,17 @@ final class PlayerModel {
             settings["AVURLAssetHTTPHeaderFieldsKey"] = ["ApiKey": server.apiKey]
         }
         let item = AVPlayerItem(asset: AVURLAsset(url: option.url, options: settings))
-        player.currentItem?.remove(output)
-        item.add(output)
+        if let old = player.currentItem, old.outputs.contains(output) { old.remove(output) }
+        metalFrames = false
+        // The frame output is attached once the item is ready: attached earlier, an HLS stream
+        // can play with sound and never hand over a frame.
+        let output = self.output
+        ready = item.observe(\.status, options: [.initial, .new]) { item, _ in
+            guard item.status == .readyToPlay else { return }
+            DispatchQueue.main.async {
+                if !item.outputs.contains(output) { item.add(output) }
+            }
+        }
         player.replaceCurrentItem(with: item)
         current = option
         failure = nil
@@ -171,7 +184,8 @@ final class PlayerModel {
         save()
         if let observer { player.removeTimeObserver(observer) }
         observer = nil
-        player.currentItem?.remove(output)
+        ready = nil
+        if let item = player.currentItem, item.outputs.contains(output) { item.remove(output) }
         player.replaceCurrentItem(with: nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
