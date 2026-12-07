@@ -14,10 +14,15 @@ final class BeautyEngine {
     static let keepDetail: Float = 0.35
     static let whiteAmount: Float = 0.5
     static let rosy: Float = 0.15
+    static let keepBodyDetail: Float = 0.3
+    // the finishing layers (`enhance.py`, the user's picks)
+    static let grade: Float = 0.5, sharpen: Float = 0.75, darkCircles: Float = 0.9, smileLines: Float = 0.75
+    static let lips: Float = 0.35, blush: Float = 0.3, contour: Float = 0.3, eyeBright: Float = 0.6, teeth: Float = 0.75
 
     /// Settings → Beauty filter. Both default to on.
     static let womenOnlyKey = "beauty.womenOnly"
     static let reshapeKey = "beauty.reshape"
+    static let layersKey = "beauty.layers"
     static func setting(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 
     private(set) var enabled = false
@@ -28,6 +33,14 @@ final class BeautyEngine {
     /// Where each pixel takes its colour from (reshape), as offsets in texture coordinates; nil = no reshape.
     @ObservationIgnored private(set) var fieldTexture: MTLTexture?
     @ObservationIgnored private var fieldStore: MTLTexture?
+    /// The finishing layers: on or off, their region masks, where those are, and what they need to know about the face.
+    @ObservationIgnored private(set) var layersOn = true
+    @ObservationIgnored private(set) var regionA: MTLTexture?
+    @ObservationIgnored private(set) var regionB: MTLTexture?
+    @ObservationIgnored private(set) var regionRect: SIMD4<Float>?
+    @ObservationIgnored private(set) var faceChroma: SIMD2<Float>?
+    @ObservationIgnored private(set) var faceLuma: Float = 0.5
+    @ObservationIgnored private(set) var eyeDistance: Float = 0
     @ObservationIgnored private(set) var gamma: Float = 1
     @ObservationIgnored private(set) var faceHeight: Float = 0
     /// The part of the picture the masks touch; nil = nothing to filter in this frame.
@@ -60,6 +73,8 @@ final class BeautyEngine {
     func reset() {
         maskTexture = nil
         fieldTexture = nil
+        regionRect = nil
+        faceChroma = nil
         gamma = 1
         faceHeight = 0
         region = nil
@@ -106,6 +121,7 @@ final class BeautyEngine {
         }
         busy = true
         let womenOnly = BeautyEngine.setting(BeautyEngine.womenOnlyKey)
+        layersOn = BeautyEngine.setting(BeautyEngine.layersKey)
         let reshape: Reshape.Settings? = BeautyEngine.setting(BeautyEngine.reshapeKey) ? Reshape.Settings() : nil
         analyzer.queue.async {
             var result: BeautyResult?
@@ -129,10 +145,10 @@ final class BeautyEngine {
 
     private func apply(_ result: BeautyResult, device: MTLDevice) {
         guard enabled, result.width > 0 else { return }
-        let newMasks = result.masks.count == result.width * result.height * 2
+        let newMasks = result.masks.count == result.width * result.height * 4
         if newMasks, maskTexture == nil || maskTexture?.width != result.width || maskTexture?.height != result.height {
             let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-                pixelFormat: .rg8Unorm, width: result.width, height: result.height, mipmapped: false)
+                pixelFormat: .rgba8Unorm, width: result.width, height: result.height, mipmapped: false)
             descriptor.usage = [.shaderRead]
             maskTexture = device.makeTexture(descriptor: descriptor)
         }
@@ -140,7 +156,7 @@ final class BeautyEngine {
             result.masks.withUnsafeBytes { bytes in
                 if let base = bytes.baseAddress {
                     texture.replace(region: MTLRegionMake2D(0, 0, result.width, result.height),
-                                    mipmapLevel: 0, withBytes: base, bytesPerRow: result.width * 2)
+                                    mipmapLevel: 0, withBytes: base, bytesPerRow: result.width * 4)
                 }
             }
         }
@@ -164,6 +180,31 @@ final class BeautyEngine {
         } else {
             fieldTexture = nil
         }
+        // the finishing layers' region masks: two small four-channel textures
+        let cells = result.regionWidth * result.regionHeight
+        if result.regionRect != nil, cells > 0, result.regionA.count == cells * 4, result.regionB.count == cells * 4 {
+            if regionA == nil || regionA?.width != result.regionWidth || regionA?.height != result.regionHeight {
+                let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+                    pixelFormat: .rgba8Unorm, width: result.regionWidth, height: result.regionHeight, mipmapped: false)
+                descriptor.usage = [.shaderRead]
+                regionA = device.makeTexture(descriptor: descriptor)
+                regionB = device.makeTexture(descriptor: descriptor)
+            }
+            for (texture, bytes) in [(regionA, result.regionA), (regionB, result.regionB)] {
+                bytes.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        texture?.replace(region: MTLRegionMake2D(0, 0, result.regionWidth, result.regionHeight),
+                                         mipmapLevel: 0, withBytes: base, bytesPerRow: result.regionWidth * 4)
+                    }
+                }
+            }
+            regionRect = result.regionRect
+            eyeDistance = result.eyeDistance
+        } else {
+            regionRect = nil
+        }
+        faceChroma = result.chroma
+        faceLuma = result.faceLuma
         gamma = result.gamma
         faceHeight = result.faceHeight
         region = result.region
@@ -177,14 +218,14 @@ final class BeautyEngine {
         lastResult = now
         if result.full {
             fullLine = String(
-                format: "faces %d (+%d not faces, %d left alone) · detect %.0f · landmarks %.0f · parse %.0f · women-only %.0f · total %.0f ms",
+                format: "faces %d (+%d not faces, %d left alone) · detect %.0f · landmarks %.0f · parse %.0f · women-only %.0f · body %.0f · total %.0f ms",
                 result.faces, result.rejected, result.others, result.detectMs, result.landmarkMs, result.parseMs,
-                result.genderMs, result.totalMs)
+                result.genderMs, result.bodyMs, result.totalMs)
         } else {
             followMs = followMs == 0 ? result.totalMs : 0.8 * followMs + 0.2 * result.totalMs
         }
         status = fullLine + String(
-            format: "\nreshaping %d · field %.0f ms · follow %.0f ms · %.1f analyses/s · skin luma %.0f · gamma %.2f · %@",
-            result.reshaped, result.fieldMs, followMs, rate, result.skinLuma, result.gamma, provider)
+            format: "\nreshaping %d · field %.0f · layer masks %.0f · follow %.0f ms · %.1f analyses/s · skin luma %.0f · gamma %.2f · %@",
+            result.reshaped, result.fieldMs, result.regionMs, followMs, rate, result.skinLuma, result.gamma, provider)
     }
 }

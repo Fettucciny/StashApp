@@ -84,6 +84,7 @@ struct SettingsView: View {
     @AppStorage(PrivacyShield.key) private var requireUnlock = true
     private var models: ModelStore { ModelStore.shared }
     @AppStorage(BeautyEngine.reshapeKey) private var reshape = true
+    @AppStorage(BeautyEngine.layersKey) private var layers = true
     @AppStorage(BeautyEngine.womenOnlyKey) private var womenOnly = true
 
     var body: some View {
@@ -146,11 +147,12 @@ struct SettingsView: View {
                     Button("Try again") { Task { await models.download(from: model.server) } }
                 }
                 Toggle("Reshape faces", isOn: $reshape)
+                Toggle("Finishing touches", isOn: $layers)
                 Toggle("Women's faces only", isOn: $womenOnly)
             } header: {
                 Text("Beauty filter (美颜)")
             } footer: {
-                Text("Runs on this device: skin smoothing and whitening, and face reshaping (slimmer face and jaw, larger eyes, narrower nose) that adapts to each face. The 美颜 button is in the player, with the Metal renderer on. The models are fetched from the Stash server, checked against known checksums and prepared for this device.")
+                Text("Runs on this device: skin smoothing and whitening on face and body, face reshaping (slimmer face and jaw, larger eyes, narrower nose) that adapts to each face, and finishing touches (even skin colour, sharper eyes and hair, lighter dark circles and smile lines, a little lip tint, blush and contour, brighter eyes and teeth). The 美颜 button is in the player, with the Metal renderer on. The models are fetched from the Stash server, checked against known checksums and prepared for this device.")
             }
             }
             Section("About") {

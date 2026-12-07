@@ -2,8 +2,9 @@ import CoreML
 import CoreVideo
 import Foundation
 
-/// What one analysis hands to the renderer. Masks are at 1/4 of the frame, two bytes a pixel:
-/// byte 0 = where to smooth (face skin without brows, eyes, lips, hair), byte 1 = where to whiten.
+/// What one analysis hands to the renderer. Masks are at 1/4 of the frame, four bytes a pixel:
+/// 0 = smooth here (face skin without brows, eyes, lips, hair), 1 = smooth here (body skin),
+/// 2 = skin of any kind (whiten here), 3 = features (brows, eyes, lips, hair).
 struct BeautyResult {
     var width = 0
     var height = 0
@@ -22,6 +23,18 @@ struct BeautyResult {
     var landmarkMs = 0.0
     var genderMs = 0.0
     var fieldMs = 0.0
+    /// The face skin's average colour (Cr, Cb centred on 0, as after whitening), nil until known.
+    var chroma: SIMD2<Float>?
+    var faceLuma: Float = 0.5          // the face skin's average brightness, 0...1
+    /// The finishing layers' eight region masks as two four-channel pictures; empty = none.
+    var regionA: [UInt8] = []
+    var regionB: [UInt8] = []
+    var regionWidth = 0
+    var regionHeight = 0
+    var regionRect: SIMD4<Float>?      // the part of the picture they touch, 0...1
+    var eyeDistance: Float = 0         // of the largest face, in frame pixels
+    var bodyMs = 0.0
+    var regionMs = 0.0
     var faceHeight: Float = 0          // tallest face box in frame pixels, 0 without a face
     /// The part of the picture the masks touch (u0, v0, u1, v1 in 0...1); nil when they are empty.
     var region: SIMD4<Float>?
@@ -54,6 +67,8 @@ final class FaceAnalyzer {
     // running state (per video)
     private var skinEMA: [Float] = []
     private var featEMA: [Float] = []
+    private var bodyEMA: [Float] = []
+    private var chromaEMA: SIMD3<Float>?      // Cr, Cb, Y of the face skin
     private var emaSize = (0, 0)
     private var luma: Float?
     private var lastParse: CFAbsoluteTime = 0
@@ -112,6 +127,8 @@ final class FaceAnalyzer {
     func reset() {
         skinEMA = []
         featEMA = []
+        bodyEMA = []
+        chromaEMA = nil
         emaSize = (0, 0)
         luma = nil
         lastParse = 0
@@ -196,6 +213,8 @@ final class FaceAnalyzer {
         var feat = [UInt8](repeating: 0, count: wq * hq)
         var filtered: [Face] = []
         var genderTime = 0.0
+        var otherSkin = [UInt8](repeating: 0, count: wq * hq)       // of faces left alone
+        var otherBoxes: [CGRect] = []
         for i in genders.indices { genders[i].used = false }
         for face in found {
             let (faceSkin, faceFeat, region) = try parse(image, box: face.box, model: parser, wq: wq, hq: hq)
@@ -217,6 +236,10 @@ final class FaceAnalyzer {
                 genderTime += CFAbsoluteTimeGetCurrent() - before
                 if !female {
                     result.others += 1
+                    otherBoxes.append(face.box)
+                    for y in region.y0..<region.y1 {
+                        for x in region.x0..<region.x1 where faceSkin[y * wq + x] != 0 { otherSkin[y * wq + x] = 1 }
+                    }
                     continue
                 }
             }
@@ -238,15 +261,44 @@ final class FaceAnalyzer {
         result.genderMs = genderTime * 1000
         result.parseMs = (parsed - marked) * 1000 - result.genderMs
 
-        // running masks (keep 0.55 a parse, as in live.py)
+        // body skin: the face's own skin colour, followed from the face down the neck (1/4-size frame)
+        let small = ImageOps.crop(image, rect: CGRect(x: 0, y: 0, width: wq * q, height: hq * q), outW: wq, outH: hq)
+        var body = BodyMask.make(bgra: small, width: wq, height: hq, faceSkin: skin, features: feat)
+        if !otherBoxes.isEmpty, body.contains(where: { $0 > 0 }) {
+            // faces left alone share the skin tone: keep the body mask off them
+            let tallest = Double(otherBoxes.map(\.height).max() ?? 0) / Double(q)
+            let k = max(3, Int(tallest / 6)) | 1
+            var cover = BodyMask.dilate(otherSkin, width: wq, height: hq, rows: BodyMask.square(k)).map(Float.init)
+            for box in otherBoxes {
+                let cx = Double(box.midX) / Double(q), cy = Double(box.midY) / Double(q)
+                let rx = max(1, Double(box.width) / Double(q) * 0.65), ry = max(1, Double(box.height) / Double(q) * 0.7)
+                let bx0 = max(0, Int(cx - rx)), bx1 = min(wq - 1, Int(cx + rx) + 1)
+                let by0 = max(0, Int(cy - ry)), by1 = min(hq - 1, Int(cy + ry) + 1)
+                guard bx1 >= bx0, by1 >= by0 else { continue }
+                for y in by0...by1 {
+                    for x in bx0...bx1 {
+                        let ex = (Double(x) - cx) / rx, ey = (Double(y) - cy) / ry
+                        if ex * ex + ey * ey <= 1 { cover[y * wq + x] = 1 }
+                    }
+                }
+            }
+            cover = BodyMask.gaussian(cover, width: wq, height: hq, sigma: Double(k) / 3)
+            for i in 0..<(wq * hq) { body[i] *= 1 - min(1, max(0, cover[i] * 1.5)) }
+        }
+        let bodied = CFAbsoluteTimeGetCurrent()
+        result.bodyMs = (bodied - parsed) * 1000
+
+        // running masks (a parse keeps 0.55 of the face masks and 0.85 of the body mask, as in live.py)
         if emaSize != (wq, hq) {
             skinEMA = skin.map(Float.init)
             featEMA = feat.map(Float.init)
+            bodyEMA = body
             emaSize = (wq, hq)
         } else {
             for i in 0..<(wq * hq) {
                 skinEMA[i] = 0.55 * skinEMA[i] + 0.45 * Float(skin[i])
                 featEMA[i] = 0.55 * featEMA[i] + 0.45 * Float(feat[i])
+                bodyEMA[i] = 0.85 * bodyEMA[i] + 0.15 * body[i]
             }
         }
 
@@ -256,6 +308,7 @@ final class FaceAnalyzer {
             let k = min(1, max(0.02, dt / 2))
             luma = luma.map { (1 - k) * $0 + k * now } ?? now
         }
+        let previousParse = lastParse
         lastParse = parsed
         result.skinLuma = luma ?? 0
         result.gamma = FaceAnalyzer.whitePlan(luma, amount: whiteAmount)
@@ -266,16 +319,29 @@ final class FaceAnalyzer {
         let fsk = ImageOps.blur(skinEMA, width: wq, height: hq, radius: fsz / 30 / scale)
         let ftb = ImageOps.blur(featEMA, width: wq, height: hq, radius: fsz / 50 / scale)
         let wm = ImageOps.blur(skinEMA, width: wq, height: hq, radius: fsz / 12 / scale)
-        var masks = [UInt8](repeating: 0, count: wq * hq * 2)
+        var masks = [UInt8](repeating: 0, count: wq * hq * 4)
+        // the face skin's average colour, for the colour grade (about half a second's average)
+        var sumCr: Float = 0, sumCb: Float = 0, sumY: Float = 0, sampled = 0
         var x0 = wq, y0 = hq, x1 = -1, y1 = -1
         for y in 0..<hq {
             for x in 0..<wq {
                 let i = y * wq + x
                 let smooth = UInt8(max(0, min(255, fsk[i] * (1 - ftb[i]) * 255 + 0.5)))
-                let white = UInt8(max(0, min(255, wm[i] * 255 + 0.5)))
-                masks[2 * i] = smooth
-                masks[2 * i + 1] = white
-                if smooth | white != 0 {
+                let bodySmooth = UInt8(max(0, min(255, bodyEMA[i] * (1 - fsk[i]) * 255 + 0.5)))
+                let white = UInt8(max(0, min(255, max(wm[i], bodyEMA[i]) * 255 + 0.5)))
+                masks[4 * i] = smooth
+                masks[4 * i + 1] = bodySmooth
+                masks[4 * i + 2] = white
+                masks[4 * i + 3] = UInt8(max(0, min(255, ftb[i] * 255 + 0.5)))
+                if fsk[i] > 0.6 {
+                    let b = Float(small[4 * i]) / 255, g = Float(small[4 * i + 1]) / 255, r = Float(small[4 * i + 2]) / 255
+                    let luma = 0.299 * r + 0.587 * g + 0.114 * b
+                    sumY += luma
+                    sumCr += (r - luma) * 0.713
+                    sumCb += (b - luma) * 0.564
+                    sampled += 1
+                }
+                if smooth | bodySmooth | white != 0 {
                     x0 = min(x0, x); x1 = max(x1, x)
                     y0 = min(y0, y); y1 = max(y1, y)
                 }
@@ -286,6 +352,18 @@ final class FaceAnalyzer {
             // one mask pixel of margin each way (the texture is read with interpolation)
             result.region = SIMD4(Float(max(0, x0 - 1)) / Float(wq), Float(max(0, y0 - 1)) / Float(hq),
                                   Float(min(wq, x1 + 2)) / Float(wq), Float(min(hq, y1 + 2)) / Float(hq))
+        }
+        if sampled > 25 {
+            let now = SIMD3(sumCr, sumCb, sumY) / Float(sampled)
+            let k = min(1, max(0.05, 2 * Float(parsed - previousParse)))
+            chromaEMA = chromaEMA.map { previousParse > 0 ? (1 - k) * $0 + k * now : now } ?? now
+        }
+        if let c = chromaEMA {
+            // the layers work on the whitened picture, where the colour has been scaled along with the brightness
+            let y = max(c.z, 1e-4)
+            let ratio = result.gamma < 0.999 ? min(1.6, max(1, pow(y, result.gamma) / y)) : 1
+            result.chroma = SIMD2(c.x, c.y) * ratio
+            result.faceLuma = c.z
         }
         kept = result
         kept.masks = []
@@ -301,6 +379,21 @@ final class FaceAnalyzer {
                              lm: $0.lm, kps: $0.kps, ok: $0.ok)
         }
         let tracked = tracker.update(seen, dt: dt)
+        // the finishing layers' masks follow the landmarks, so they are drawn at every analysis
+        let drawing = CFAbsoluteTimeGetCurrent()
+        result.regionA = []
+        result.regionB = []
+        result.regionRect = nil
+        if let canvas = RegionMasks.draw(faces: tracked.map { (lm: $0.lm, gain: $0.gain) }, width: image.width, height: image.height),
+           let used = canvas.used {
+            (result.regionA, result.regionB) = RegionMasks.packed(canvas)
+            result.regionWidth = canvas.width
+            result.regionHeight = canvas.height
+            result.regionRect = SIMD4(Float(used.0) / Float(canvas.width), Float(used.1) / Float(canvas.height),
+                                      Float(used.2) / Float(canvas.width), Float(used.3) / Float(canvas.height))
+            result.eyeDistance = Float(canvas.eyeDistance)
+        }
+        result.regionMs = (CFAbsoluteTimeGetCurrent() - drawing) * 1000
         result.field = []
         result.fieldWidth = 0
         result.fieldHeight = 0
