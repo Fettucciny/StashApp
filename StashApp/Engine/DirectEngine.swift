@@ -30,7 +30,8 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
     private let audioFormat: CMAudioFormatDescription?
 
     // shared, under `lock`
-    private var frames: [(pts: Double, buffer: CVPixelBuffer)] = []     // decoded, sorted by time
+    // decoded, sorted by time; `announced` = already handed out early by `upcomingFrames`
+    private var frames: [(pts: Double, buffer: CVPixelBuffer, announced: Bool)] = []
     private var capacity = 8
     private var wantPlay = true
     private var buffering = true
@@ -171,7 +172,23 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
 
     private var clock: Double { CMTimebaseGetTime(synchronizer.timebase).seconds }
 
-    func nextFrame() -> CVPixelBuffer? {
+    func nextFrame() -> CVPixelBuffer? { nextTimedFrame()?.buffer }
+
+    func upcomingFrames(within seconds: Double) -> [(time: Double, buffer: CVPixelBuffer)] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard clockSet, !buffering, seekTarget == nil else { return [] }
+        let now = clock
+        guard now >= clockStart - 0.1, now <= clockStart + (CACurrentMediaTime() - clockStartHost) + 0.3 else { return [] }
+        var out: [(time: Double, buffer: CVPixelBuffer)] = []
+        for i in frames.indices where !frames[i].announced && frames[i].pts <= now + seconds {
+            frames[i].announced = true
+            out.append((time: frames[i].pts, buffer: frames[i].buffer))
+        }
+        return out
+    }
+
+    func nextTimedFrame() -> (time: Double, buffer: CVPixelBuffer)? {
         lock.lock()
         defer { lock.unlock() }
         guard clockSet else { return nil }
@@ -191,9 +208,9 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
             now = clock
             if now < clockStart - 0.1 || now > clockStart + (host - clockStartHost) + 0.3 { return nil }
         }
-        var picked: CVPixelBuffer?
+        var picked: (time: Double, buffer: CVPixelBuffer)?
         while let first = frames.first, first.pts <= now + 0.005 {
-            picked = first.buffer
+            picked = (time: first.pts, buffer: first.buffer)
             lastShown = first.pts
             frames.removeFirst()
         }
@@ -293,7 +310,7 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         tracks = found
         cues = Array(repeating: [], count: found.count)
         duration = info.duration
-        capacity = Int(info.width) * Int(info.height) > 2_500_000 ? 6 : 10     // a 4K BGRA frame is 33 MB
+        capacity = Int(info.width) * Int(info.height) > 2_500_000 ? 8 : 18     // a 4K BGRA frame is 33 MB, a 1080p one 8
         detail = parts.joined(separator: " · ")
         lock.unlock()
 
@@ -392,7 +409,7 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         guard pts > lastShown else { return }                        // arrived after its turn
         var at = frames.count
         while at > 0, frames[at - 1].pts > pts { at -= 1 }
-        frames.insert((pts, buffer), at: at)
+        frames.insert((pts, buffer, false), at: at)
     }
 
     /// Starts (or restarts) the clock once enough frames are waiting.

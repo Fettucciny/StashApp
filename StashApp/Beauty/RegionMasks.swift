@@ -45,6 +45,11 @@ enum RegionMasks {
         return Frame(o: (l + r) / 2, u: u, v: Point(-u.y, u.x), d: d)
     }
 
+    private struct Slots: @unchecked Sendable {
+        let all: UnsafeMutableBufferPointer<[Float]>
+        init(_ all: UnsafeMutableBufferPointer<[Float]>) { self.all = all }
+    }
+
     /// `faces`: landmarks in frame pixels and each face's fade (0...1). Returns nil with nothing to draw.
     /// `steady` (one per face, 0...1) fades the small masks that would visibly trail behind a
     /// fast-moving face: under-eye, folds, lips, mouth and eyes. The broad soft ones stay.
@@ -78,7 +83,11 @@ enum RegionMasks {
             func thick(_ x: Double) -> CGFloat { CGFloat(max(1, Int((x * f.d).rounded()))) }
             let angle = atan2(f.u.y, f.u.x)
 
-            for channel in 0..<channels {
+            // the eight masks don't need each other: drawn and softened side by side
+            var softs = [[Float]](repeating: [], count: channels)
+            softs.withUnsafeMutableBufferPointer { slots in
+              let slots = Slots(slots)
+              DispatchQueue.concurrentPerform(iterations: channels) { channel in
                 var pixels = [UInt8](repeating: 0, count: rw * rh)
                 let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
                     guard let ctx = CGContext(data: raw.baseAddress, width: rw, height: rh, bitsPerComponent: 8, bytesPerRow: rw,
@@ -162,9 +171,13 @@ enum RegionMasks {
                     }
                     return true
                 }
-                guard drawn else { continue }
-                var soft = pixels.map { Float($0) / 255 }
-                soft = BodyMask.gaussian(soft, width: rw, height: rh, sigma: max(0.6, softness[channel] * f.d))
+                guard drawn else { return }
+                slots.all[channel] = BodyMask.gaussian(pixels.map { Float($0) / 255 }, width: rw, height: rh,
+                                                       sigma: max(0.6, softness[channel] * f.d))
+              }
+            }
+            for channel in 0..<channels where softs[channel].count == rw * rh {
+                let soft = softs[channel]
                 let calm = number < steady.count ? min(1, max(0, steady[number])) : 1
                 let gain = Float(face.gain * (channel <= 4 ? calm : 1))
                 for y in 0..<rh {

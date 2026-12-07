@@ -43,6 +43,8 @@ struct BeautyResult {
     var detectMs = 0.0
     var parseMs = 0.0
     var totalMs = 0.0
+    /// The frame this was worked out on: its time in the video, in seconds.
+    var time = 0.0
 }
 
 /// The beauty filter's analysis, a port of `beauty.py` (`SCRFD`, `Landmark106`, `FaceParser`,
@@ -50,18 +52,21 @@ struct BeautyResult {
 /// faces, place 106 landmarks on each, label their pixels, decide which are women's, keep running
 /// masks, follow the faces between analyses and build the reshape field.
 /// The models are Core ML conversions of the PC version's ONNX files (see `ModelStore`).
-/// Everything here runs on `queue`.
+/// Two lanes: what moves with a face is worked out for every frame on `queue`; the slow steps
+/// (finding faces, labelling pixels, women only, body skin) run beside it on `heavyQueue`.
 final class FaceAnalyzer {
     static let shared = FaceAnalyzer()
     static let available = true
 
-    let queue = DispatchQueue(label: "beauty.analysis", qos: .userInitiated)
+    let queue = DispatchQueue(label: "beauty.analysis", qos: .userInteractive)
+    private let heavyQueue = DispatchQueue(label: "beauty.search", qos: .userInitiated)
     private(set) var loaded = false
     private(set) var provider = ""           // which engines the models run on, for the readout
 
     private var detector: MLModel?
     private var parser: MLModel?
     private var landmarker: MLModel?
+    private var heavyLandmarker: MLModel?     // the slow lane's own copy: a model serves one thread at a time
     private var gender: MLModel?
 
     // running state (per video)
@@ -72,11 +77,13 @@ final class FaceAnalyzer {
     private var emaSize = (0, 0)
     private var luma: Float?
     private var lastParse: CFAbsoluteTime = 0
-    private var lastAnalysis: CFAbsoluteTime = 0
-    private var previous: [Face] = []         // the faces being filtered, as of the last analysis
-    private var sinceFull = 0
-    private var hadFull = false
-    private var kept = BeautyResult()         // what the last full analysis found (masks aside)
+    private var lastTime = 0.0                // the video time of the last frame followed
+    private var previous: [Face] = []         // the faces being filtered, as of the last frame followed
+    private var kept = BeautyResult()         // what the slow lane last found (masks aside)
+    private var heavyBusy = false
+    private var heavyProblem: String?
+    private var generation = 0                // goes up with every new video: older answers are dropped
+    private var nextFace = 0
     private var tracker = FaceTracker()
     private var genders: [GenderTrack] = []
 
@@ -104,6 +111,7 @@ final class FaceAnalyzer {
         detector = try MLModel(contentsOf: detectorURL, configuration: configuration)
         parser = try MLModel(contentsOf: parserURL, configuration: configuration)
         landmarker = try MLModel(contentsOf: landmarksURL, configuration: configuration)
+        heavyLandmarker = try MLModel(contentsOf: landmarksURL, configuration: configuration)
         gender = try MLModel(contentsOf: genderURL, configuration: configuration)
         provider = "Core ML"
         loaded = true
@@ -123,32 +131,44 @@ final class FaceAnalyzer {
         }
     }
 
-    /// A new video: forget the running masks and brightness.
+    /// A new video: forget the running masks and brightness. Call on `queue`.
     func reset() {
-        skinEMA = []
-        featEMA = []
-        bodyEMA = []
-        chromaEMA = nil
-        emaSize = (0, 0)
-        luma = nil
-        lastParse = 0
-        lastAnalysis = 0
+        generation += 1
+        lastTime = 0
         previous = []
-        sinceFull = 0
-        hadFull = false
         kept = BeautyResult()
         tracker.reset()
-        genders = []
+        heavyQueue.async { [self] in
+            skinEMA = []
+            featEMA = []
+            bodyEMA = []
+            chromaEMA = nil
+            emaSize = (0, 0)
+            luma = nil
+            lastParse = 0
+            genders = []
+        }
     }
 
     // MARK: One frame
 
-    /// Every third analysis (fourth with several faces) is a full one: faces are searched for
-    /// and their pixels labelled. The ones between only place the landmarks again on the faces
-    /// already known, so the reshape follows the face closely.
-    func analyse(_ buffer: CVPixelBuffer, whiteAmount: Float, womenOnly: Bool,
-                 reshape: Reshape.Settings?) throws -> BeautyResult {
-        guard let detector, let parser, let landmarker else { return BeautyResult() }
+    /// What the slow lane hands back: the faces it found and the masks made from them.
+    private struct Found {
+        var result: BeautyResult
+        var faces: [Face]
+    }
+
+    /// The fast lane, for every frame it is given: places the landmarks again on the faces
+    /// already known, follows them and builds what moves with a face (reshape field, layer
+    /// masks). Whenever the slow lane is free it is given the same frame; `masksReady` is called
+    /// on `queue` when it has finished one. `time` is the frame's time in the video.
+    func analyse(_ buffer: CVPixelBuffer, time: Double, whiteAmount: Float, womenOnly: Bool,
+                 reshape: Reshape.Settings?, masksReady: @escaping (BeautyResult) -> Void) throws -> BeautyResult {
+        guard let landmarker, detector != nil, parser != nil else { return BeautyResult() }
+        if let problem = heavyProblem {
+            heavyProblem = nil
+            throw StashAPI.Failure(message: problem)
+        }
         let started = CFAbsoluteTimeGetCurrent()
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -156,45 +176,126 @@ final class FaceAnalyzer {
         let image = BGRAImage(data: base, width: CVPixelBufferGetWidth(buffer),
                               height: CVPixelBufferGetHeight(buffer), rowBytes: CVPixelBufferGetBytesPerRow(buffer))
         let q = FaceAnalyzer.q
-        let wq = image.width / q, hq = image.height / q
-        guard wq > 8, hq > 8 else { return BeautyResult() }
+        guard image.width / q > 8, image.height / q > 8 else { return BeautyResult() }
 
-        let dt = lastAnalysis > 0 ? started - lastAnalysis : 1.0 / 30
-        lastAnalysis = started
-        sinceFull += 1
-        let full = !hadFull || previous.isEmpty || sinceFull >= (previous.count < 2 ? 3 : 4)
-        if !full {
-            var result = kept
-            result.full = false
-            result.masks = []
-            result.detectMs = 0
-            result.parseMs = 0
-            result.genderMs = 0
-            // the faces of the last analysis, a frame or two on: new landmarks, and box and eye
-            // points moved along with them
-            for i in previous.indices {
-                let old = previous[i]
-                let lm = try landmarks(image, box: old.box, model: landmarker)
-                var shift = Reshape.Point.zero
+        if lastTime != 0, abs(time - lastTime) > 1 {
+            // somewhere else in the video: the faces known are not these
+            previous = []
+            tracker.reset()
+        }
+        var dt = time - lastTime
+        if !(dt > 0 && dt < 0.5) { dt = 1.0 / 30 }
+        lastTime = time
+
+        var result = kept
+        result.time = time
+        result.full = false
+        result.masks = []
+        result.detectMs = 0
+        result.parseMs = 0
+        result.genderMs = 0
+        // the faces of the last frame, one frame on: new landmarks, and box and eye points
+        // moved along with them
+        for i in previous.indices {
+            let old = previous[i]
+            let lm = try landmarks(image, box: old.box, model: landmarker)
+            var shift = Reshape.Point.zero
+            if old.lm.count == lm.count {
                 for n in lm.indices { shift += lm[n] - old.lm[n] }
                 shift /= Double(max(1, lm.count))
-                previous[i].box = old.box.offsetBy(dx: shift.x, dy: shift.y)
-                previous[i].kps = old.kps.map { $0 + shift }
-                previous[i].lm = lm
-                previous[i].ok = FaceAnalyzer.plausible(lm, box: previous[i].box, kps: previous[i].kps)
             }
-            result.landmarkMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
-            follow(&result, image: image, dt: dt, reshape: reshape)
-            result.totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
-            return result
+            previous[i].box = old.box.offsetBy(dx: shift.x, dy: shift.y)
+            previous[i].kps = old.kps.map { $0 + shift }
+            previous[i].lm = lm
+            previous[i].ok = FaceAnalyzer.plausible(lm, box: previous[i].box, kps: previous[i].kps)
         }
-        sinceFull = 0
-        hadFull = true
+        result.landmarkMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
+        follow(&result, image: image, dt: dt, reshape: reshape)
+
+        if !heavyBusy {
+            heavyBusy = true
+            let snapshot = previous
+            let generation = self.generation
+            let frame = Unchecked(buffer)
+            heavyQueue.async { [self] in
+                var found: Found?
+                var problem: String?
+                do {
+                    found = try search(frame.value, time: time, whiteAmount: whiteAmount, womenOnly: womenOnly)
+                } catch {
+                    problem = error.localizedDescription
+                }
+                queue.async { [self] in
+                    heavyBusy = false
+                    guard generation == self.generation else { return }
+                    if let problem { heavyProblem = problem }
+                    if let found {
+                        merge(found, snapshot: snapshot)
+                        masksReady(found.result)
+                    }
+                }
+            }
+        }
+        result.totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
+        return result
+    }
+
+    /// The slow lane's faces replace the ones being followed. A face found where one was being
+    /// followed (in the frame both lanes saw) carries on from where the fast lane has it now.
+    private func merge(_ found: Found, snapshot: [Face]) {
+        var taken = Set<Int>()
+        var next: [Face] = []
+        for var face in found.faces {
+            var best = 0.3
+            var at: Int?
+            for (i, old) in snapshot.enumerated() where !taken.contains(i) {
+                let inter = old.box.intersection(face.box)
+                guard !inter.isNull else { continue }
+                let shared = Double(inter.width * inter.height)
+                let overlap = shared / (Double(old.box.width * old.box.height) + Double(face.box.width * face.box.height) - shared + 1e-6)
+                if overlap > best {
+                    best = overlap
+                    at = i
+                }
+            }
+            if let at, let now = previous.first(where: { $0.id == snapshot[at].id }), now.lm.count == 106 {
+                taken.insert(at)
+                let dx = now.box.midX - snapshot[at].box.midX, dy = now.box.midY - snapshot[at].box.midY
+                let shift = Reshape.Point(Double(dx), Double(dy))
+                face.box = face.box.offsetBy(dx: dx, dy: dy)
+                face.kps = face.kps.map { $0 + shift }
+                face.lm = now.lm
+                face.ok = now.ok
+                face.id = now.id
+            } else {
+                nextFace += 1
+                face.id = nextFace
+            }
+            next.append(face)
+        }
+        previous = next
+        kept = found.result
+        kept.masks = []
+    }
+
+    /// The slow lane, on `heavyQueue`: faces are searched for and their pixels labelled, women's
+    /// faces picked out, the body skin followed down from the face, and the soft masks made.
+    private func search(_ buffer: CVPixelBuffer, time: Double, whiteAmount: Float, womenOnly: Bool) throws -> Found {
+        guard let detector, let parser, let heavyLandmarker else { return Found(result: BeautyResult(), faces: []) }
+        let started = CFAbsoluteTimeGetCurrent()
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return Found(result: BeautyResult(), faces: []) }
+        let image = BGRAImage(data: base, width: CVPixelBufferGetWidth(buffer),
+                              height: CVPixelBufferGetHeight(buffer), rowBytes: CVPixelBufferGetBytesPerRow(buffer))
+        let q = FaceAnalyzer.q
+        let wq = image.width / q, hq = image.height / q
 
         var result = BeautyResult()
         result.width = wq
         result.height = hq
         result.full = true
+        result.time = time
 
         // faces: score >= 0.6 and at least 5% of the frame's height
         var found = try detect(image, model: detector).filter {
@@ -203,7 +304,7 @@ final class FaceAnalyzer {
         let detected = CFAbsoluteTimeGetCurrent()
         result.detectMs = (detected - started) * 1000
         for i in found.indices {
-            found[i].lm = try landmarks(image, box: found[i].box, model: landmarker)
+            found[i].lm = try landmarks(image, box: found[i].box, model: heavyLandmarker)
             found[i].ok = FaceAnalyzer.plausible(found[i].lm, box: found[i].box, kps: found[i].kps)
         }
         let marked = CFAbsoluteTimeGetCurrent()
@@ -256,7 +357,6 @@ final class FaceAnalyzer {
         }
         for i in genders.indices { genders[i].missed = genders[i].used ? 0 : genders[i].missed + 1 }
         genders.removeAll { $0.missed > 15 }
-        previous = filtered
         let parsed = CFAbsoluteTimeGetCurrent()
         result.genderMs = genderTime * 1000
         result.parseMs = (parsed - marked) * 1000 - result.genderMs
@@ -365,11 +465,8 @@ final class FaceAnalyzer {
             result.chroma = SIMD2(c.x, c.y) * ratio
             result.faceLuma = c.z
         }
-        kept = result
-        kept.masks = []
-        follow(&result, image: image, dt: dt, reshape: reshape)
         result.totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
-        return result
+        return Found(result: result, faces: filtered)
     }
 
     /// Follows the faces from the last analysis to this one and builds the reshape field.
@@ -379,13 +476,41 @@ final class FaceAnalyzer {
                              lm: $0.lm, kps: $0.kps, ok: $0.ok)
         }
         let tracked = tracker.update(seen, dt: dt)
-        // the finishing layers' masks follow the landmarks, so they are drawn at every analysis
-        let drawing = CFAbsoluteTimeGetCurrent()
         result.regionA = []
         result.regionB = []
         result.regionRect = nil
-        if let canvas = RegionMasks.draw(faces: tracked.map { (lm: $0.lm, gain: $0.gain) }, steady: tracked.map(\.steady), width: image.width, height: image.height),
-           let used = canvas.used {
+        result.field = []
+        result.fieldWidth = 0
+        result.fieldHeight = 0
+        result.reshaped = 0
+        // The layer masks and the reshape field both come from the landmarks and don't need each
+        // other: they are made side by side.
+        final class Work: @unchecked Sendable {
+            var canvas: RegionMasks.Canvas?
+            var field: Reshape.Field?
+            var regionMs = 0.0
+            var fieldMs = 0.0
+        }
+        let work = Work()
+        let width = image.width, height = image.height
+        let wanted = reshape != nil && tracked.contains(where: { $0.gain > 0.01 })
+        // the grid: about 6 px at 1080p, coarser for a face that fills the picture (the field is smooth)
+        let largest = previous.map { Double(max($0.box.width, $0.box.height)) }.max() ?? 0
+        let step = max(4, height / 180, Int((largest * 1.6 / 96).rounded(.up)))
+        DispatchQueue.concurrentPerform(iterations: 2) { part in
+            let before = CFAbsoluteTimeGetCurrent()
+            if part == 0 {
+                work.canvas = RegionMasks.draw(faces: tracked.map { (lm: $0.lm, gain: $0.gain) }, steady: tracked.map(\.steady),
+                                               width: width, height: height)
+                work.regionMs = (CFAbsoluteTimeGetCurrent() - before) * 1000
+            } else if wanted, let reshape {
+                work.field = Reshape.field(width: width, height: height, step: step, faces: tracked, settings: reshape)
+                work.fieldMs = (CFAbsoluteTimeGetCurrent() - before) * 1000
+            }
+        }
+        result.regionMs = work.regionMs
+        result.fieldMs = work.fieldMs
+        if let canvas = work.canvas, let used = canvas.used {
             (result.regionA, result.regionB) = RegionMasks.packed(canvas)
             result.regionWidth = canvas.width
             result.regionHeight = canvas.height
@@ -393,19 +518,7 @@ final class FaceAnalyzer {
                                       Float(used.2) / Float(canvas.width), Float(used.3) / Float(canvas.height))
             result.eyeDistance = Float(canvas.eyeDistance)
         }
-        result.regionMs = (CFAbsoluteTimeGetCurrent() - drawing) * 1000
-        result.field = []
-        result.fieldWidth = 0
-        result.fieldHeight = 0
-        result.reshaped = 0
-        result.fieldMs = 0
-        guard let reshape, tracked.contains(where: { $0.gain > 0.01 }) else { return }
-        let before = CFAbsoluteTimeGetCurrent()
-        // the grid: about 6 px at 1080p, coarser for a face that fills the picture (the field is smooth)
-        let largest = previous.map { Double(max($0.box.width, $0.box.height)) }.max() ?? 0
-        let step = max(4, image.height / 180, Int((largest * 1.6 / 96).rounded(.up)))
-        let field = Reshape.field(width: image.width, height: image.height, step: step, faces: tracked, settings: reshape)
-        result.fieldMs = (CFAbsoluteTimeGetCurrent() - before) * 1000
+        guard let field = work.field else { return }
         guard field.used != nil else { return }
         var packed = [Float16](repeating: 0, count: field.width * field.height * 2)
         let sx = 1 / Float(image.width), sy = 1 / Float(image.height)
@@ -530,6 +643,7 @@ final class FaceAnalyzer {
         var kps: [Reshape.Point] = []       // eyes (left, right in the picture), nose, mouth corners
         var lm: [Reshape.Point] = []
         var ok = false
+        var id = 0                          // the same face keeps it from frame to frame
     }
 
     private func detect(_ image: BGRAImage, model: MLModel, threshold: Float = 0.5, nms: Float = 0.4) throws -> [Face] {

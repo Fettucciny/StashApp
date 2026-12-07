@@ -7,6 +7,19 @@ import VideoToolbox
 protocol FrameSource: AnyObject {
     /// A frame that is due now and hasn't been handed out yet, or nil.
     func nextFrame() -> CVPixelBuffer?
+    /// The same with the frame's time in the video (seconds); the time is not a number when the source has none.
+    func nextTimedFrame() -> (time: Double, buffer: CVPixelBuffer)?
+    /// Frames that will be due within `seconds` and haven't been announced yet, earliest first.
+    /// They stay with the source and still come from `nextTimedFrame` when their time is there:
+    /// this only lets whoever draws them start working on them early.
+    func upcomingFrames(within seconds: Double) -> [(time: Double, buffer: CVPixelBuffer)]
+}
+
+extension FrameSource {
+    func nextTimedFrame() -> (time: Double, buffer: CVPixelBuffer)? {
+        nextFrame().map { (time: Double.nan, buffer: $0) }
+    }
+    func upcomingFrames(within seconds: Double) -> [(time: Double, buffer: CVPixelBuffer)] { [] }
 }
 
 /// H.264 / HEVC through the device's own decoder (VideoToolbox), straight into buffers the Metal

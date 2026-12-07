@@ -189,6 +189,15 @@ struct PlayerView: View {
                 }
             }
 
+            if !details && !model.beauty.notice.isEmpty {
+                Text(model.beauty.notice)
+                    .font(.caption)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
+
             Spacer()
 
             HStack(spacing: 44) {

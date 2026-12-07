@@ -21,6 +21,14 @@ final class PlayerItemFrames: FrameSource {
         guard output.hasNewPixelBuffer(forItemTime: time) else { return nil }
         return output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
     }
+
+    func nextTimedFrame() -> (time: Double, buffer: CVPixelBuffer)? {
+        let time = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard output.hasNewPixelBuffer(forItemTime: time) else { return nil }
+        var shown = CMTime.invalid
+        guard let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &shown) else { return nil }
+        return (time: shown.isNumeric ? shown.seconds : Double.nan, buffer: buffer)
+    }
 }
 
 /// Pulls decoded frames from the current source (Apple's player or the app's engine) and draws them with Metal.
@@ -45,6 +53,14 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     private let hdr: HDRConverter?
     private var frame: CVMetalTexture?      // keeps the pixel buffer alive while its texture is shown
     private var texture: MTLTexture?
+    /// A frame made ready for drawing (and handed to the beauty filter) before its turn.
+    private struct Ready {
+        var time: Double
+        var holder: CVMetalTexture
+        var texture: MTLTexture
+    }
+    private var ahead: [Ready] = []
+    private var shownTime = 0.0
     private var work: [MTLTexture] = []     // four half-size float textures: pair A (0, 1), pair B (2, 3)
     private var quarter: [MTLTexture] = []  // five quarter-size float textures for the finishing layers
     // what the last drawn picture was made from, to skip drawing the same thing again
@@ -106,65 +122,81 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
-    func draw(in view: MTKView) {
-        var fresh = false
-        var started: MTLCommandBuffer?      // already holds the HDR conversion of this frame
-        let incoming = source()?.nextFrame()
-        if let buffer = incoming, let cache, HDRConverter.handles(buffer) {
+    /// Makes a frame drawable (10-bit and HDR frames are converted first) and hands it to the
+    /// beauty filter with its time.
+    private func ready(_ buffer: CVPixelBuffer, time: Double) -> Ready? {
+        guard let cache else { return nil }
+        if HDRConverter.handles(buffer) {
             // the decoder's own YCbCr (10-bit video, HDR): make an ordinary frame of it first
             // (tone-mapped if HDR); everything after works on that
-            if let hdr, let commands = queue.makeCommandBuffer() {
-                if let converted = hdr.convert(buffer, cache: cache, commands: commands) {
-                    frame = converted.holder
-                    texture = converted.texture
-                    onFrame(nil)
-                    fresh = true
-                    if let beauty, beauty.enabled {
-                        // the analysis reads the converted frame from memory: only once the GPU has written it
-                        let box = Unchecked((converted.buffer, device))
-                        commands.addCompletedHandler { _ in
-                            Task { @MainActor in beauty.submit(box.value.0, device: box.value.1) }
-                        }
-                    }
-                } else {
-                    onFrame("a \(HDRConverter.name(of: buffer)) frame couldn't be converted")
-                }
-                started = commands
-            } else {
+            guard let hdr, let commands = queue.makeCommandBuffer() else {
                 onFrame("no converter for \(HDRConverter.name(of: buffer)) frames")
+                return nil
             }
-        } else if let buffer = incoming, let cache {
-            var made: CVMetalTexture?
-            CVMetalTextureCacheCreateTextureFromImage(
-                kCFAllocatorDefault, cache, buffer, nil, .bgra8Unorm,
-                CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), 0, &made)
-            if let made, let fresh = CVMetalTextureGetTexture(made) {
-                frame = made
-                texture = fresh
-                onFrame(nil)
-            } else {
-                onFrame("frames arrive as \(HDRConverter.name(of: buffer)), which Metal didn't take")
+            guard let converted = hdr.convert(buffer, cache: cache, commands: commands) else {
+                commands.commit()
+                onFrame("a \(HDRConverter.name(of: buffer)) frame couldn't be converted")
+                return nil
             }
+            if let beauty, beauty.enabled {
+                // the analysis reads the converted frame from memory: only once the GPU has written it
+                let box = Unchecked((converted.buffer, device))
+                commands.addCompletedHandler { _ in
+                    Task { @MainActor in beauty.submit(box.value.0, time: time, device: box.value.1) }
+                }
+            }
+            commands.commit()
+            return Ready(time: time, holder: converted.holder, texture: converted.texture)
+        }
+        var made: CVMetalTexture?
+        CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault, cache, buffer, nil, .bgra8Unorm,
+            CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer), 0, &made)
+        guard let made, let texture = CVMetalTextureGetTexture(made) else {
+            onFrame("frames arrive as \(HDRConverter.name(of: buffer)), which Metal didn't take")
+            return nil
+        }
+        beauty?.submit(buffer, time: time, device: device)
+        return Ready(time: time, holder: made, texture: texture)
+    }
+
+    func draw(in view: MTKView) {
+        var fresh = false
+        let frames = source()
+        // With the beauty filter on, frames are taken in hand a little before they are due, so
+        // each is drawn with the masks worked out on that very frame.
+        if let beauty, beauty.enabled, let frames {
+            for coming in frames.upcomingFrames(within: beauty.lookahead) where ahead.count < 24 {
+                if let one = ready(coming.buffer, time: coming.time) { ahead.append(one) }
+            }
+        }
+        if let incoming = frames?.nextTimedFrame() {
             fresh = true
-            beauty?.submit(buffer, device: device)
+            // a source without times (or none that can be trusted): the moment it is drawn
+            let time = incoming.time.isFinite ? incoming.time : CACurrentMediaTime()
+            let one = ahead.first(where: { abs($0.time - time) < 0.0005 }) ?? ready(incoming.buffer, time: time)
+            if let one {
+                frame = one.holder
+                texture = one.texture
+                shownTime = time
+                onFrame(nil)
+            }
+            ahead.removeAll { $0.time <= time + 0.0005 || $0.time > time + 2 }
+        }
+        if let beauty, beauty.enabled, texture != nil {
+            beauty.select(shownTime, fresh: fresh, device: device)
         }
 
         // The display refreshes more often than most videos have frames: with no new frame, no
         // new masks and the same size, what is on screen is already right.
         let version = beauty?.version ?? 0
-        if !fresh, version == drawnVersion, view.drawableSize == drawnSize {
-            started?.commit()
-            return
-        }
+        if !fresh, version == drawnVersion, view.drawableSize == drawnSize { return }
         drawnVersion = version
         drawnSize = view.drawableSize
 
         guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let commands = started ?? queue.makeCommandBuffer() else {
-            started?.commit()
-            return
-        }
+              let commands = queue.makeCommandBuffer() else { return }
 
         var filtered = false
         if let texture, let beauty, beauty.enabled, let masks = beauty.maskTexture, let finish {

@@ -151,11 +151,21 @@ if arguments.count > 6 {
     var shown: [Double] = []
     var last = -1.0
     var polls = 0
+    var early: [Double] = []         // times of frames announced ahead of their turn
+    var earlyShown = 0, lateAnnounced = 0, timedShown = 0
     func pump(_ seconds: Double) {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
             polls += 1
-            if engine.nextFrame() != nil {
+            let clockNow = engine.state.time
+            for frame in engine.upcomingFrames(within: 0.15) {
+                if frame.time > clockNow + 0.2 { lateAnnounced += 1 }
+                early.append(frame.time)
+            }
+            if let frame = engine.nextTimedFrame() {
+                timedShown += 1
+                if early.contains(where: { abs($0 - frame.time) < 0.0005 }) { earlyShown += 1 }
+                early.removeAll { $0 <= frame.time + 0.0005 }
                 let now = engine.state.time
                 shown.append(now)
             }
@@ -169,6 +179,9 @@ if arguments.count > 6 {
     check(shown.count > 30, "frames shown in 2 s: \(shown.count)")
     check(state.time > 1.0 && state.time < 2.2, "clock at \(state.time) after 2 s")
     check(state.playing, "playing")
+    check(timedShown > 0 && earlyShown * 10 >= timedShown * 8,
+          "frames announced before they were shown: \(earlyShown) of \(timedShown)")
+    check(lateAnnounced == 0, "no frame announced more than 0.2 s ahead (\(lateAnnounced))")
     check(engine.subtitleTracks.count == wantSubtitles, "engine lists \(engine.subtitleTracks.count) subtitle tracks")
     if wantSubtitles > 0 {
         check(engine.subtitle(track: 0, at: 1.5) == "Hello there\nsecond line" && engine.subtitle(track: 0, at: 2.8).isEmpty,
