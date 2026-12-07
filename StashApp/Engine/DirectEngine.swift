@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import QuartzCore
 import Foundation
 
 /// The app's own playback engine, for files Apple's player can't open (Matroska and others) so
@@ -34,6 +35,9 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
     private var wantPlay = true
     private var buffering = true
     private var clockSet = false
+    private var clockStart = 0.0            // the time the clock was last set to, and when (host time)
+    private var clockStartHost = 0.0
+    private var clockFixed = 0.0            // when a wrong clock was last put right (host time)
     private var finishedReading = false
     private var ended = false
     private var stopped = false
@@ -59,6 +63,8 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
             magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
         audioFormat = format
         position = start
+        // the clock is set outright; waiting for the audio renderer left the old time running
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
         let thread = Thread { [self] in run(url: url, start: start) }
         thread.name = "engine.reader"
         thread.qualityOfService = .userInitiated
@@ -71,6 +77,9 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         var now = clockSet ? clock : position
+        if clockSet, now < clockStart - 0.1 || now > clockStart + (CACurrentMediaTime() - clockStartHost) + 0.3 {
+            now = lastShown.isFinite ? max(lastShown, clockStart) : clockStart     // not right yet: see nextFrame
+        }
         if ended { now = duration > 0 ? duration : max(now, lastShown) }
         if duration > 0 { now = min(now, duration) }
         return State(time: max(0, now), duration: duration, playing: wantPlay && !buffering && !ended,
@@ -107,7 +116,7 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         buffering = true
         clockSet = false
         ended = false
-        synchronizer.rate = 0
+        synchronizer.setRate(0, time: CMTime(seconds: seconds, preferredTimescale: 90_000))
     }
 
     func close() {
@@ -166,7 +175,22 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard clockSet else { return nil }
-        let now = clock
+        var now = clock
+        // The clock can't be before where it was set, nor further on than the time that has
+        // passed since. If it is (the old time still running after a seek), frames would be
+        // shown as fast as they decode: put it right and show nothing until it is.
+        let host = CACurrentMediaTime()
+        if now < clockStart - 0.1 || now > clockStart + (host - clockStartHost) + 0.3 {
+            if host - clockFixed > 0.25 {
+                clockFixed = host
+                let at = lastShown.isFinite ? max(lastShown, clockStart) : clockStart
+                clockStart = at
+                clockStartHost = host
+                synchronizer.setRate(wantPlay && !buffering ? 1 : 0, time: CMTime(seconds: at, preferredTimescale: 90_000))
+            }
+            now = clock
+            if now < clockStart - 0.1 || now > clockStart + (host - clockStartHost) + 0.3 { return nil }
+        }
         var picked: CVPixelBuffer?
         while let first = frames.first, first.pts <= now + 0.005 {
             picked = first.buffer
@@ -384,6 +408,8 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
                 let first = frames[0].pts
                 clockSet = true
                 position = first
+                clockStart = first
+                clockStartHost = CACurrentMediaTime()
                 synchronizer.setRate(wantPlay ? 1 : 0, time: CMTime(seconds: first, preferredTimescale: 90_000))
             }
         } else if finishedReading {
