@@ -52,8 +52,10 @@ fragment float4 hdr_to_sdr(EngineVertex in [[stage_in]],
                            texture2d<float> chroma [[texture(1)]],
                            constant HDRParams &p [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float y = luma.sample(s, in.uv).r;
-    float2 c = chroma.sample(s, in.uv).rg;
+    // the 10 bits sit at the top of 16: a sample reads as code * 64 / 65535, wanted is code / 1023
+    const float scale = 65535.0 / 65472.0;
+    float y = luma.sample(s, in.uv).r * scale;
+    float2 c = chroma.sample(s, in.uv).rg * scale;
     if (p.fullRange == 0) {
         y = (y - 64.0 / 1023.0) * (1023.0 / 876.0);
         c = (c - 512.0 / 1023.0) * (1023.0 / 896.0);
