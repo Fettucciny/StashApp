@@ -15,14 +15,23 @@ struct StashAppMain: App {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @AppStorage(AppTheme.key) private var appTheme = 0
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        content.preferredColorScheme(AppTheme.scheme(appTheme))
+        content
+            .preferredColorScheme(AppTheme.scheme(appTheme))
+            .task { await model.pickAddress() }
+            .onChange(of: phase) { _, now in
+                if now == .active { Task { await model.pickAddress() } }
+            }
     }
 
     @ViewBuilder
     private var content: some View {
-        if model.connected {
+        if model.connected && !model.addressChecked {
+            // a moment, while the app finds out whether it is at home or away
+            ProgressView("Finding the server…")
+        } else if model.connected {
             TabView {
                 NavigationStack {
                     ScenesGrid(query: SceneQuery())
@@ -41,6 +50,7 @@ struct RootView: View {
                 NavigationStack { SettingsView() }
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
             }
+            .id(model.usingAway)        // the other address: load everything again from it
         } else {
             NavigationStack { ConnectView() }
         }

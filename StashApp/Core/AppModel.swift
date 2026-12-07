@@ -10,7 +10,13 @@ struct Server: Equatable {
         var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
         while text.hasSuffix("/") { text.removeLast() }
         guard !text.isEmpty else { return nil }
-        if !text.contains("://") { text = "http://" + text }
+        if !text.contains("://") {
+            // a bare name (a tunnel or domain) means https; a number or a name with a port, http
+            let host = text.split(separator: "/").first.map(String.init) ?? text
+            let local = host.contains(":") || host.hasSuffix(".local") || !host.contains(".")
+                || host.allSatisfy { $0.isNumber || $0 == "." }
+            text = (local ? "http://" : "https://") + text
+        }
         guard let url = URL(string: text), url.host != nil else { return nil }
         self.base = url
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -40,6 +46,11 @@ struct Server: Equatable {
 @Observable
 final class AppModel {
     private(set) var address: String
+    /// A second address for the same server, used when the first can't be reached (away from home).
+    private(set) var awayAddress: String
+    private(set) var usingAway = false
+    /// False until the first check of which address answers.
+    private(set) var addressChecked = false
     private(set) var apiKey: String
     /// True once a connection test succeeded; the browsing screens show only then.
     private(set) var connected: Bool
@@ -49,22 +60,54 @@ final class AppModel {
     init() {
         let defaults = UserDefaults.standard
         address = defaults.string(forKey: "server.address") ?? ""
+        awayAddress = defaults.string(forKey: "server.awayAddress") ?? ""
         apiKey = Keychain.get("apiKey") ?? ""
         connected = defaults.bool(forKey: "server.connected")
         useMetal = defaults.object(forKey: "player.metal") as? Bool ?? true
     }
 
-    var server: Server? { connected ? Server(address: address, apiKey: apiKey) : nil }
+    var activeAddress: String { usingAway && !awayAddress.isEmpty ? awayAddress : address }
+    var server: Server? { connected ? Server(address: activeAddress, apiKey: apiKey) : nil }
     var api: StashAPI? { server.map { StashAPI(server: $0) } }
 
-    /// Called after a successful connection test.
-    func connect(address: String, apiKey: String) {
+    /// Called after a successful connection test (`usingAway`: which of the two answered).
+    func connect(address: String, awayAddress: String, usingAway: Bool, apiKey: String) {
         self.address = address
+        self.awayAddress = awayAddress
+        self.usingAway = usingAway
+        addressChecked = true
         self.apiKey = apiKey
         connected = true
         UserDefaults.standard.set(address, forKey: "server.address")
+        UserDefaults.standard.set(awayAddress, forKey: "server.awayAddress")
         UserDefaults.standard.set(true, forKey: "server.connected")
         Keychain.set(apiKey, for: "apiKey")
+    }
+
+    func setAwayAddress(_ text: String) {
+        awayAddress = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        UserDefaults.standard.set(awayAddress, forKey: "server.awayAddress")
+        if awayAddress.isEmpty { usingAway = false }
+    }
+
+    /// Finds which address answers: the home one if it does within a few seconds, else the away one.
+    /// Run when the app opens and each time it comes back to the front.
+    func pickAddress() async {
+        defer { addressChecked = true }
+        guard connected, !awayAddress.isEmpty else {
+            usingAway = false
+            return
+        }
+        if await AppModel.answers(address, apiKey: apiKey) {
+            usingAway = false
+        } else if await AppModel.answers(awayAddress, apiKey: apiKey, timeout: 8) {
+            usingAway = true
+        }
+    }
+
+    static func answers(_ address: String, apiKey: String, timeout: TimeInterval = 2.5) async -> Bool {
+        guard let server = Server(address: address, apiKey: apiKey) else { return false }
+        return (try? await StashAPI(server: server, timeout: timeout).version()) != nil
     }
 
     func disconnect() {

@@ -3,6 +3,7 @@ import Foundation
 /// Stash's GraphQL API (`POST /graphql`, header `ApiKey`). One method per thing the app asks for.
 struct StashAPI {
     let server: Server
+    var timeout: TimeInterval = 20
 
     struct Failure: LocalizedError {
         let message: String
@@ -19,7 +20,7 @@ struct StashAPI {
     private func run<T: Decodable>(_ query: String, _ variables: [String: Any] = [:]) async throws -> T {
         var request = URLRequest(url: server.base.appendingPathComponent("graphql"))
         request.httpMethod = "POST"
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeout
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !server.apiKey.isEmpty { request.setValue(server.apiKey, forHTTPHeaderField: "ApiKey") }
         request.httpBody = try JSONSerialization.data(withJSONObject: ["query": query, "variables": variables] as [String: Any])

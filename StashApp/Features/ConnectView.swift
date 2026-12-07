@@ -4,6 +4,7 @@ import SwiftUI
 struct ConnectView: View {
     @Environment(AppModel.self) private var model
     @State private var address = ""
+    @State private var away = ""
     @State private var apiKey = ""
     @State private var checking = false
     @State private var problem: String?
@@ -15,13 +16,17 @@ struct ConnectView: View {
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                TextField("Away address (optional)", text: $away)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 SecureField("API key", text: $apiKey)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             } header: {
                 Text("Stash server")
             } footer: {
-                Text("The API key is in Stash under Settings → Security. Leave it empty if your Stash has no sign-in.")
+                Text("The API key is in Stash under Settings → Security. Leave it empty if your Stash has no sign-in. The away address is the one that works outside your home network; the app uses it whenever the first address doesn't answer.")
             }
 
             if let problem {
@@ -43,6 +48,7 @@ struct ConnectView: View {
         .navigationTitle("Connect to Stash")
         .onAppear {
             address = model.address
+            away = model.awayAddress
             apiKey = model.apiKey
         }
     }
@@ -55,11 +61,17 @@ struct ConnectView: View {
         checking = true
         problem = nil
         defer { checking = false }
+        let other = away.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
-            _ = try await StashAPI(server: server).version()
-            model.connect(address: address, apiKey: apiKey)
+            _ = try await StashAPI(server: server, timeout: other.isEmpty ? 20 : 5).version()
+            model.connect(address: address, awayAddress: other, usingAway: false, apiKey: apiKey)
         } catch {
-            problem = error.localizedDescription
+            // not at home: the away address will do
+            if !other.isEmpty, await AppModel.answers(other, apiKey: apiKey, timeout: 15) {
+                model.connect(address: address, awayAddress: other, usingAway: true, apiKey: apiKey)
+            } else {
+                problem = error.localizedDescription
+            }
         }
     }
 }
@@ -68,14 +80,30 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var version: String?
     @AppStorage(AppTheme.key) private var appTheme = 0
+    @State private var away = ""
     private var models: ModelStore { ModelStore.shared }
 
     var body: some View {
         Form {
-            Section("Server") {
+            Section {
                 LabeledContent("Address", value: model.address)
+                TextField("Away address", text: $away)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onSubmit { saveAway() }
+                if away.trimmingCharacters(in: .whitespacesAndNewlines) != model.awayAddress {
+                    Button("Save the away address") { saveAway() }
+                }
+                if !model.awayAddress.isEmpty {
+                    LabeledContent("Using now", value: model.usingAway ? "Away address" : "Home address")
+                }
                 LabeledContent("Stash version", value: version ?? "…")
                 Button("Disconnect", role: .destructive) { model.disconnect() }
+            } header: {
+                Text("Server")
+            } footer: {
+                Text("The away address reaches the same server from outside your home network. The app tries the home address first each time it opens and uses the away one when home doesn't answer.")
             }
             Section("Theme") {
                 Picker("Theme", selection: $appTheme) {
@@ -118,7 +146,13 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .task {
+            away = model.awayAddress
             version = (try? await model.api?.version()) ?? "not reachable"
         }
+    }
+
+    private func saveAway() {
+        model.setAwayAddress(away)
+        Task { await model.pickAddress() }
     }
 }
