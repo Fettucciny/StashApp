@@ -9,3 +9,7 @@ xcuserdata/
 
 # session notes (mention the home server and library; not for a public repo)
 CLAUDE.md
+
+Pods/
+*.xcworkspace
+Podfile.lock

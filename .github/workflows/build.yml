@@ -31,11 +31,15 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      # ONNX Runtime (runs the beauty filter's face models) comes from its publisher's CocoaPods package.
+      - name: Install pods
+        run: pod install
+
       - name: Build (no code signing)
         run: |
           set -o pipefail
           xcodebuild \
-            -project StashApp.xcodeproj \
+            -workspace StashApp.xcworkspace \
             -scheme StashApp \
             -configuration Release \
             -sdk iphoneos \
