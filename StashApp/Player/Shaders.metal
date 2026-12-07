@@ -92,6 +92,10 @@ struct FinalParams {
     float keep;       // share of the detail put back (0.35)
     float gamma;      // luma gamma for whitening, 1 = none
     float rosy;
+    float warp;       // 1: the reshape field is there
+    float unused0;
+    float unused1;
+    float unused2;
 };
 
 fragment float4 beauty_final(VideoVertex in [[stage_in]],
@@ -99,16 +103,22 @@ fragment float4 beauty_final(VideoVertex in [[stage_in]],
                              texture2d<float> coeffA [[texture(1)]],
                              texture2d<float> coeffB [[texture(2)]],
                              texture2d<float> masks [[texture(3)]],
+                             texture2d<float> field [[texture(4)]],
                              constant FinalParams &p [[buffer(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
-    float3 I = frame.sample(s, in.uv).rgb;
-    float2 mask = masks.sample(s, in.uv).rg;      // r: smooth here, g: whiten here
+    // Reshape: this pixel shows what the filtered picture has a little way off (the field says
+    // where). Everything below is worked out at that place, which is the same as filtering
+    // first and moving the pixels afterwards.
+    float2 uv = in.uv;
+    if (p.warp > 0.5) uv += field.sample(s, in.uv).rg;
+    float3 I = frame.sample(s, uv).rgb;
+    float2 mask = masks.sample(s, uv).rg;      // r: smooth here, g: whiten here
 
     // the smoothing passes only run over the faces' rectangle: outside it the coefficient
     // textures hold nothing meaningful, and the mask is zero there
     float3 out = I;
     if (mask.r > 0.001) {
-        float3 smooth = coeffA.sample(s, in.uv).rgb * I + coeffB.sample(s, in.uv).rgb;
+        float3 smooth = coeffA.sample(s, uv).rgb * I + coeffB.sample(s, uv).rgb;
         smooth += p.keep * (I - smooth);
         out = I + (smooth - I) * (mask.r * p.amount);
     }

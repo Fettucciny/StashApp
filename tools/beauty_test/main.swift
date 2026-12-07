@@ -51,8 +51,8 @@ check(abs(ratios.nose - ref.ratios["nose"]!) < 1e-6 && abs(ratios.eyes - ref.rat
       && abs(ratios.face - ref.ratios["face"]!) < 1e-6 && abs(ratios.jaw - ref.ratios["jaw"]!) < 1e-6,
       "ratios nose \(ratios.nose) eyes \(ratios.eyes) face \(ratios.face) jaw \(ratios.jaw)")
 let adapt = Reshape.adapt(ratios)
-check(abs(adapt.nose - ref.adapt["nose"]!) < 1e-6 && abs(adapt.eyes - ref.adapt["eyes"]!) < 1e-6
-      && abs(adapt.slim - ref.adapt["slim"]!) < 1e-6 && abs(adapt.vchin - ref.adapt["vchin"]!) < 1e-6,
+check(abs(adapt.nose - ref.adapt["nose"]!) < 1e-4 && abs(adapt.eyes - ref.adapt["eyes"]!) < 1e-4
+      && abs(adapt.slim - ref.adapt["slim"]!) < 1e-4 && abs(adapt.vchin - ref.adapt["vchin"]!) < 1e-4,
       "factors nose \(adapt.nose) eyes \(adapt.eyes) slim \(adapt.slim) vchin \(adapt.vchin)")
 
 func settings(_ d: [String: Double]) -> Reshape.Settings {

@@ -38,7 +38,23 @@ final class ModelStore {
             Part(path: "Data/com.apple.CoreML/model.mlmodel", sha256: "7d443ec30f2dd8d2ce7a22a3fd263e371ab42bc3da5df7ba62016b89dc7658a3"),
             Part(path: "Data/com.apple.CoreML/weights/weight.bin", sha256: "e0115156d436d006cdd70c48ff63acecb7ae4b995b6e09506eafc0355793acd9"),
         ]),
+        Model(name: "landmarks106", what: "face landmarks", megabytes: 3, parts: [
+            Part(path: "Manifest.json", sha256: "83e00f05ebe4b5051011270b3668f19cd9dab6ea45b639cf0be30b838571a085"),
+            Part(path: "Data/com.apple.CoreML/model.mlmodel", sha256: "a02d8e931d0ca6654b53563f031a469a4a0c85bbde4254f750bb932d843f0330"),
+            Part(path: "Data/com.apple.CoreML/weights/weight.bin", sha256: "092d323d3414af2916d85490fa29747b207dfd4ed910ef23d8f9dffef9b15eb8"),
+        ]),
+        Model(name: "clipgender", what: "women-only check", megabytes: 168, parts: [
+            Part(path: "Manifest.json", sha256: "0354614c97d3661789a4149ab104a91db9478e10380302b564b2793b3ca7a20f"),
+            Part(path: "Data/com.apple.CoreML/model.mlmodel", sha256: "6361f8622eaa7170ec2c3a16eb0a42a48f1d4b001116631e2f76955d1c5621c2"),
+            Part(path: "Data/com.apple.CoreML/weights/weight.bin", sha256: "12837191a318454b996547eb266c1b30d5edb19d62cbf426fc71401bdf78e8de"),
+        ]),
     ]
+
+    /// What is still to fetch, in MB (models already on the phone don't count).
+    var missingMegabytes: Int {
+        ModelStore.models.filter { !FileManager.default.fileExists(atPath: ModelStore.compiled($0).path) }
+            .reduce(0) { $0 + $1.megabytes }
+    }
 
     enum State: Equatable {
         case missing

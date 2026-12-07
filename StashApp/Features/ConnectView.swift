@@ -83,6 +83,8 @@ struct SettingsView: View {
     @State private var away = ""
     @AppStorage(PrivacyShield.key) private var requireUnlock = true
     private var models: ModelStore { ModelStore.shared }
+    @AppStorage(BeautyEngine.reshapeKey) private var reshape = true
+    @AppStorage(BeautyEngine.womenOnlyKey) private var womenOnly = true
 
     var body: some View {
         Form {
@@ -138,15 +140,17 @@ struct SettingsView: View {
                 case .downloading(let what):
                     LabeledContent("Downloading", value: what)
                 case .missing:
-                    Button("Download the face models (56 MB)") { Task { await models.download(from: model.server) } }
+                    Button("Download the face models (\(models.missingMegabytes) MB)") { Task { await models.download(from: model.server) } }
                 case .failed(let why):
                     Text(why).foregroundStyle(.red)
                     Button("Try again") { Task { await models.download(from: model.server) } }
                 }
+                Toggle("Reshape faces", isOn: $reshape)
+                Toggle("Women's faces only", isOn: $womenOnly)
             } header: {
                 Text("Beauty filter (美颜)")
             } footer: {
-                Text("Runs on this device. Stage 1: face smoothing and whitening. The 美颜 button is in the player, with the Metal renderer on. The models are fetched from the Stash server, checked against known checksums and prepared for this device.")
+                Text("Runs on this device: skin smoothing and whitening, and face reshaping (slimmer face and jaw, larger eyes, narrower nose) that adapts to each face. The 美颜 button is in the player, with the Metal renderer on. The models are fetched from the Stash server, checked against known checksums and prepared for this device.")
             }
             }
             Section("About") {

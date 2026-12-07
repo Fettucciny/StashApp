@@ -59,6 +59,10 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         var keep: Float
         var gamma: Float
         var rosy: Float
+        var warp: Float
+        var unused0: Float = 0
+        var unused1: Float = 0
+        var unused2: Float = 0
     }
 
     init?(source: @escaping () -> FrameSource?, beauty: BeautyEngine?, onFrame: @escaping (String?) -> Void) {
@@ -181,14 +185,16 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 
             if let encoder = commands.makeRenderCommandEncoder(descriptor: pass) {
                 var scale = letterbox(texture, in: view)
+                let field = beauty.fieldTexture
                 var params = FinalParams(amount: BeautyEngine.smooth, keep: BeautyEngine.keepDetail,
-                                         gamma: beauty.gamma, rosy: BeautyEngine.rosy)
+                                         gamma: beauty.gamma, rosy: BeautyEngine.rosy, warp: field == nil ? 0 : 1)
                 encoder.setRenderPipelineState(finish)
                 encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
                 encoder.setFragmentTexture(texture, index: 0)
                 encoder.setFragmentTexture(work[2], index: 1)
                 encoder.setFragmentTexture(work[3], index: 2)
                 encoder.setFragmentTexture(masks, index: 3)
+                encoder.setFragmentTexture(field ?? masks, index: 4)
                 encoder.setFragmentBytes(&params, length: MemoryLayout<FinalParams>.stride, index: 0)
                 encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
                 encoder.endEncoding()

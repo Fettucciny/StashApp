@@ -7,9 +7,21 @@ import Foundation
 struct BeautyResult {
     var width = 0
     var height = 0
+    /// Empty when this analysis only followed the faces: the masks of the last full one stay.
     var masks: [UInt8] = []
     var faces = 0
     var rejected = 0
+    var others = 0                     // faces left alone (not female, with "women only" on)
+    var full = false                   // faces were searched for and their pixels labelled
+    /// Where each pixel takes its colour from (reshape): offsets in picture widths / heights on
+    /// a coarse grid, x and y in turn. Empty = no reshape.
+    var field: [Float16] = []
+    var fieldWidth = 0
+    var fieldHeight = 0
+    var reshaped = 0                   // faces being reshaped
+    var landmarkMs = 0.0
+    var genderMs = 0.0
+    var fieldMs = 0.0
     var faceHeight: Float = 0          // tallest face box in frame pixels, 0 without a face
     /// The part of the picture the masks touch (u0, v0, u1, v1 in 0...1); nil when they are empty.
     var region: SIMD4<Float>?
@@ -20,10 +32,11 @@ struct BeautyResult {
     var totalMs = 0.0
 }
 
-/// Stage 1 of the beauty filter's analysis, a port of `beauty.py` (`SCRFD`, `FaceParser`,
-/// `Beauty.analyse`) and the mask handling in `live.py`: find faces, label their pixels, keep
-/// running masks. Landmarks, the body mask and the female-only check are later stages.
-/// The two models are Core ML conversions of the PC version's ONNX files (see `ModelStore`).
+/// The beauty filter's analysis, a port of `beauty.py` (`SCRFD`, `Landmark106`, `FaceParser`,
+/// `Beauty.analyse` / `analyse_fast`), `clip_gender.py` and the bookkeeping in `live.py`: find
+/// faces, place 106 landmarks on each, label their pixels, decide which are women's, keep running
+/// masks, follow the faces between analyses and build the reshape field.
+/// The models are Core ML conversions of the PC version's ONNX files (see `ModelStore`).
 /// Everything here runs on `queue`.
 final class FaceAnalyzer {
     static let shared = FaceAnalyzer()
@@ -35,6 +48,8 @@ final class FaceAnalyzer {
 
     private var detector: MLModel?
     private var parser: MLModel?
+    private var landmarker: MLModel?
+    private var gender: MLModel?
 
     // running state (per video)
     private var skinEMA: [Float] = []
@@ -42,6 +57,24 @@ final class FaceAnalyzer {
     private var emaSize = (0, 0)
     private var luma: Float?
     private var lastParse: CFAbsoluteTime = 0
+    private var lastAnalysis: CFAbsoluteTime = 0
+    private var previous: [Face] = []         // the faces being filtered, as of the last analysis
+    private var sinceFull = 0
+    private var hadFull = false
+    private var kept = BeautyResult()         // what the last full analysis found (masks aside)
+    private var tracker = FaceTracker()
+    private var genders: [GenderTrack] = []
+
+    /// One face's female / male decision, smoothed over analyses.
+    private struct GenderTrack {
+        var box: CGRect
+        var p: Float
+        var female: Bool
+        var samples = 1
+        var skipped = 0
+        var missed = 0
+        var used = true
+    }
 
     private static let q = 4                  // masks at 1/q of the frame
     private static let skinClasses: Set<Int> = [1, 10, 14]
@@ -49,12 +82,14 @@ final class FaceAnalyzer {
 
     /// Loads both compiled models. Slow the first time on a device (Core ML prepares them for
     /// its neural engine); call on `queue`.
-    func load(detector detectorURL: URL, parser parserURL: URL) throws {
+    func load(detector detectorURL: URL, parser parserURL: URL, landmarks landmarksURL: URL, gender genderURL: URL) throws {
         guard !loaded else { return }
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .all
         detector = try MLModel(contentsOf: detectorURL, configuration: configuration)
         parser = try MLModel(contentsOf: parserURL, configuration: configuration)
+        landmarker = try MLModel(contentsOf: landmarksURL, configuration: configuration)
+        gender = try MLModel(contentsOf: genderURL, configuration: configuration)
         provider = "Core ML"
         loaded = true
     }
@@ -80,12 +115,23 @@ final class FaceAnalyzer {
         emaSize = (0, 0)
         luma = nil
         lastParse = 0
+        lastAnalysis = 0
+        previous = []
+        sinceFull = 0
+        hadFull = false
+        kept = BeautyResult()
+        tracker.reset()
+        genders = []
     }
 
     // MARK: One frame
 
-    func analyse(_ buffer: CVPixelBuffer, whiteAmount: Float) throws -> BeautyResult {
-        guard let detector, let parser else { return BeautyResult() }
+    /// Every third analysis (fourth with several faces) is a full one: faces are searched for
+    /// and their pixels labelled. The ones between only place the landmarks again on the faces
+    /// already known, so the reshape follows the face closely.
+    func analyse(_ buffer: CVPixelBuffer, whiteAmount: Float, womenOnly: Bool,
+                 reshape: Reshape.Settings?) throws -> BeautyResult {
+        guard let detector, let parser, let landmarker else { return BeautyResult() }
         let started = CFAbsoluteTimeGetCurrent()
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -96,19 +142,61 @@ final class FaceAnalyzer {
         let wq = image.width / q, hq = image.height / q
         guard wq > 8, hq > 8 else { return BeautyResult() }
 
+        let dt = lastAnalysis > 0 ? started - lastAnalysis : 1.0 / 30
+        lastAnalysis = started
+        sinceFull += 1
+        let full = !hadFull || previous.isEmpty || sinceFull >= (previous.count < 2 ? 3 : 4)
+        if !full {
+            var result = kept
+            result.full = false
+            result.masks = []
+            result.detectMs = 0
+            result.parseMs = 0
+            result.genderMs = 0
+            // the faces of the last analysis, a frame or two on: new landmarks, and box and eye
+            // points moved along with them
+            for i in previous.indices {
+                let old = previous[i]
+                let lm = try landmarks(image, box: old.box, model: landmarker)
+                var shift = Reshape.Point.zero
+                for n in lm.indices { shift += lm[n] - old.lm[n] }
+                shift /= Double(max(1, lm.count))
+                previous[i].box = old.box.offsetBy(dx: shift.x, dy: shift.y)
+                previous[i].kps = old.kps.map { $0 + shift }
+                previous[i].lm = lm
+                previous[i].ok = FaceAnalyzer.plausible(lm, box: previous[i].box, kps: previous[i].kps)
+            }
+            result.landmarkMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
+            follow(&result, image: image, dt: dt, reshape: reshape)
+            result.totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
+            return result
+        }
+        sinceFull = 0
+        hadFull = true
+
         var result = BeautyResult()
         result.width = wq
         result.height = hq
+        result.full = true
 
         // faces: score >= 0.6 and at least 5% of the frame's height
-        let found = try detect(image, model: detector).filter {
+        var found = try detect(image, model: detector).filter {
             $0.score >= 0.6 && $0.box.height >= 0.05 * CGFloat(image.height)
         }
         let detected = CFAbsoluteTimeGetCurrent()
         result.detectMs = (detected - started) * 1000
+        for i in found.indices {
+            found[i].lm = try landmarks(image, box: found[i].box, model: landmarker)
+            found[i].ok = FaceAnalyzer.plausible(found[i].lm, box: found[i].box, kps: found[i].kps)
+        }
+        let marked = CFAbsoluteTimeGetCurrent()
+        result.landmarkMs = (marked - detected) * 1000
 
         var skin = [UInt8](repeating: 0, count: wq * hq)
         var feat = [UInt8](repeating: 0, count: wq * hq)
+        var filtered: [Face] = []
+        var genderTime = 0.0
+        for i in genders.indices { genders[i].used = false }
         for face in found {
             let (faceSkin, faceFeat, region) = try parse(image, box: face.box, model: parser, wq: wq, hq: hq)
             // a detection whose box holds under 15% skin is not a face (body parts do get detected)
@@ -123,6 +211,16 @@ final class FaceAnalyzer {
                 result.rejected += 1
                 continue
             }
+            if womenOnly, let gender {
+                let before = CFAbsoluteTimeGetCurrent()
+                let female = try isFemale(image, box: face.box, model: gender)
+                genderTime += CFAbsoluteTimeGetCurrent() - before
+                if !female {
+                    result.others += 1
+                    continue
+                }
+            }
+            filtered.append(face)
             for y in region.y0..<region.y1 {
                 for x in region.x0..<region.x1 {
                     let i = y * wq + x
@@ -133,8 +231,12 @@ final class FaceAnalyzer {
             result.faces += 1
             result.faceHeight = max(result.faceHeight, Float(face.box.height))
         }
+        for i in genders.indices { genders[i].missed = genders[i].used ? 0 : genders[i].missed + 1 }
+        genders.removeAll { $0.missed > 15 }
+        previous = filtered
         let parsed = CFAbsoluteTimeGetCurrent()
-        result.parseMs = (parsed - detected) * 1000
+        result.genderMs = genderTime * 1000
+        result.parseMs = (parsed - marked) * 1000 - result.genderMs
 
         // running masks (keep 0.55 a parse, as in live.py)
         if emaSize != (wq, hq) {
@@ -185,8 +287,138 @@ final class FaceAnalyzer {
             result.region = SIMD4(Float(max(0, x0 - 1)) / Float(wq), Float(max(0, y0 - 1)) / Float(hq),
                                   Float(min(wq, x1 + 2)) / Float(wq), Float(min(hq, y1 + 2)) / Float(hq))
         }
+        kept = result
+        kept.masks = []
+        follow(&result, image: image, dt: dt, reshape: reshape)
         result.totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
         return result
+    }
+
+    /// Follows the faces from the last analysis to this one and builds the reshape field.
+    private func follow(_ result: inout BeautyResult, image: BGRAImage, dt: Double, reshape: Reshape.Settings?) {
+        let seen = previous.map {
+            FaceTracker.Seen(box: SIMD4(Double($0.box.minX), Double($0.box.minY), Double($0.box.maxX), Double($0.box.maxY)),
+                             lm: $0.lm, kps: $0.kps, ok: $0.ok)
+        }
+        let tracked = tracker.update(seen, dt: dt)
+        result.field = []
+        result.fieldWidth = 0
+        result.fieldHeight = 0
+        result.reshaped = 0
+        result.fieldMs = 0
+        guard let reshape, tracked.contains(where: { $0.gain > 0.01 }) else { return }
+        let before = CFAbsoluteTimeGetCurrent()
+        // the grid: about 6 px at 1080p, coarser for a face that fills the picture (the field is smooth)
+        let largest = previous.map { Double(max($0.box.width, $0.box.height)) }.max() ?? 0
+        let step = max(4, image.height / 180, Int((largest * 1.6 / 96).rounded(.up)))
+        let field = Reshape.field(width: image.width, height: image.height, step: step, faces: tracked, settings: reshape)
+        result.fieldMs = (CFAbsoluteTimeGetCurrent() - before) * 1000
+        guard field.used != nil else { return }
+        var packed = [Float16](repeating: 0, count: field.width * field.height * 2)
+        let sx = 1 / Float(image.width), sy = 1 / Float(image.height)
+        for i in 0..<(field.width * field.height) {
+            packed[2 * i] = Float16(field.dx[i] * sx)
+            packed[2 * i + 1] = Float16(field.dy[i] * sy)
+        }
+        result.field = packed
+        result.fieldWidth = field.width
+        result.fieldHeight = field.height
+        result.reshaped = field.stretch.count
+    }
+
+    // MARK: Landmarks (2d106det)
+
+    /// 106 points on the face in `box`, in frame pixels.
+    private func landmarks(_ image: BGRAImage, box: CGRect, model: MLModel) throws -> [Reshape.Point] {
+        let side = Double(max(box.width, box.height)) * 1.5
+        let rect = CGRect(x: Double(box.midX) - side / 2, y: Double(box.midY) - side / 2, width: side, height: side)
+        let crop = ImageOps.crop(image, rect: rect, outW: 192, outH: 192)
+        let outputs = try run(
+            model, tensor: ImageOps.tensor(crop, width: 192, height: 192, gain: SIMD3(repeating: 1), offset: .zero),
+            side: 192)
+        guard let array = outputs.featureValue(for: "points")?.multiArrayValue else {
+            throw StashAPI.Failure(message: "The landmark model gave no points.")
+        }
+        let values = MLShapedArray<Float>(converting: array).scalars
+        guard values.count == 212 else {
+            throw StashAPI.Failure(message: "The landmark model's output isn't the expected shape.")
+        }
+        let toFrame = side / 192
+        return (0..<106).map { i in
+            Reshape.Point(Double(rect.minX) + Double(values[2 * i] + 1) * 96 * toFrame,
+                          Double(rect.minY) + Double(values[2 * i + 1] + 1) * 96 * toFrame)
+        }
+    }
+
+    /// `check_landmarks`: the jaw contour spans the face and sits below the eyes, and most
+    /// points are inside the box.
+    private static func plausible(_ lm: [Reshape.Point], box: CGRect, kps: [Reshape.Point]) -> Bool {
+        guard lm.count == 106, kps.count >= 2 else { return false }
+        let w = Double(box.width), h = Double(box.height)
+        let x0 = Double(box.minX) - 0.15 * w, x1 = Double(box.maxX) + 0.15 * w
+        let y0 = Double(box.minY) - 0.15 * h, y1 = Double(box.maxY) + 0.15 * h
+        let inside = lm.filter { $0.x > x0 && $0.x < x1 && $0.y > y0 && $0.y < y1 }.count
+        let eyeY = (kps[0].y + kps[1].y) / 2
+        let jawX = lm[0..<33].map(\.x), jawY = lm[0..<33].map(\.y).sorted()
+        let across = (jawX.max()! - jawX.min()!) / max(1, w)
+        return Double(inside) / 106 > 0.9 && across > 0.6 && jawY[16] > eyeY
+    }
+
+    // MARK: Women only (CLIP)
+
+    /// `ClipGender` + `_is_female`: P(female) for the face, averaged per face over analyses, with
+    /// two thresholds so the answer doesn't flip (off below 0.40, on above 0.70; a face seen for
+    /// the first time counts as female above 0.65). A face that already has a few readings is
+    /// looked at again only every fourth time.
+    private func isFemale(_ image: BGRAImage, box: CGRect, model: MLModel) throws -> Bool {
+        var at: Int?
+        var best: CGFloat = 0
+        for (i, track) in genders.enumerated() where !track.used {
+            let inter = track.box.intersection(box)
+            guard !inter.isNull else { continue }
+            let a = inter.width * inter.height
+            let o = a / (track.box.width * track.box.height + box.width * box.height - a + 1e-6)
+            if o > best {
+                best = o
+                at = i
+            }
+        }
+        if let i = at, best > 0.3 {
+            if genders[i].samples >= 4, genders[i].skipped < 3 {
+                genders[i].skipped += 1
+            } else {
+                let p = try femaleProbability(image, box: box, model: model)
+                genders[i].p = 0.75 * genders[i].p + 0.25 * p
+                genders[i].samples += 1
+                genders[i].skipped = 0
+            }
+            genders[i].box = box
+            genders[i].used = true
+            if genders[i].female, genders[i].p < 0.40 {
+                genders[i].female = false
+            } else if !genders[i].female, genders[i].p > 0.70 {
+                genders[i].female = true
+            }
+            return genders[i].female
+        }
+        let p = try femaleProbability(image, box: box, model: model)
+        genders.append(GenderTrack(box: box, p: p, female: p > 0.65))
+        return p > 0.65
+    }
+
+    private func femaleProbability(_ image: BGRAImage, box: CGRect, model: MLModel) throws -> Float {
+        let side = Double(max(box.width, box.height)) * 1.5
+        let rect = CGRect(x: Double(box.midX) - side / 2, y: Double(box.midY) - side / 2, width: side, height: side)
+        let crop = ImageOps.crop(image, rect: rect, outW: 224, outH: 224)
+        let mean = SIMD3<Float>(0.48145467, 0.4578275, 0.40821072), std = SIMD3<Float>(0.26862955, 0.2613026, 0.2757771)
+        let outputs = try run(
+            model, tensor: ImageOps.tensor(crop, width: 224, height: 224, gain: 1 / (255 * std), offset: -mean / std),
+            side: 224)
+        guard let array = outputs.featureValue(for: "female")?.multiArrayValue else {
+            throw StashAPI.Failure(message: "The female/male model gave no answer.")
+        }
+        let logit = MLShapedArray<Float>(converting: array).scalars.first ?? 0
+        return 1 / (1 + exp(-logit))
     }
 
     /// `beauty.white_plan`: lift the face skin's median luma part of the way to 145, at most +30
@@ -202,6 +434,9 @@ final class FaceAnalyzer {
     private struct Face {
         var box: CGRect
         var score: Float
+        var kps: [Reshape.Point] = []       // eyes (left, right in the picture), nose, mouth corners
+        var lm: [Reshape.Point] = []
+        var ok = false
     }
 
     private func detect(_ image: BGRAImage, model: MLModel, threshold: Float = 0.5, nms: Float = 0.4) throws -> [Face] {
@@ -215,7 +450,7 @@ final class FaceAnalyzer {
         let outputs = try run(
             model, tensor: ImageOps.tensor(canvas, width: size, height: size, gain: gain, offset: offset), side: size)
 
-        // per stride: scores (n), boxes (4n); the keypoints aren't used
+        // per stride: scores (n), boxes (4n), five points (10n)
         func floats(_ name: String) -> [Float]? {
             guard let array = outputs.featureValue(for: name)?.multiArrayValue else { return nil }
             return MLShapedArray<Float>(converting: array).scalars
@@ -225,7 +460,8 @@ final class FaceAnalyzer {
             let grid = size / stride
             let n = grid * grid * 2
             guard let scores = floats("score_\(stride)"), let boxes = floats("bbox_\(stride)"),
-                  scores.count == n, boxes.count == n * 4 else {
+                  let points = floats("kps_\(stride)"),
+                  scores.count == n, boxes.count == n * 4, points.count == n * 10 else {
                 throw StashAPI.Failure(message: "The face detector's output isn't the expected shape.")
             }
             for i in 0..<n where scores[i] >= threshold {
@@ -237,7 +473,11 @@ final class FaceAnalyzer {
                 faces.append(Face(
                     box: CGRect(x: Double(x1) / scale, y: Double(y1) / scale,
                                 width: Double(x2 - x1) / scale, height: Double(y2 - y1) / scale),
-                    score: scores[i]))
+                    score: scores[i],
+                    kps: (0..<5).map { k in
+                        Reshape.Point(Double(cx + points[i * 10 + 2 * k] * s) / scale,
+                                      Double(cy + points[i * 10 + 2 * k + 1] * s) / scale)
+                    }))
             }
         }
         // greedy non-maximum suppression
