@@ -1,8 +1,6 @@
+import CoreML
 import CoreVideo
 import Foundation
-#if canImport(onnxruntime_objc)
-import onnxruntime_objc
-#endif
 
 /// What one analysis hands to the renderer. Masks are at 1/4 of the frame, two bytes a pixel:
 /// byte 0 = where to smooth (face skin without brows, eyes, lips, hair), byte 1 = where to whiten.
@@ -20,10 +18,10 @@ struct BeautyResult {
     var totalMs = 0.0
 }
 
-#if canImport(onnxruntime_objc)
 /// Stage 1 of the beauty filter's analysis, a port of `beauty.py` (`SCRFD`, `FaceParser`,
 /// `Beauty.analyse`) and the mask handling in `live.py`: find faces, label their pixels, keep
 /// running masks. Landmarks, the body mask and the female-only check are later stages.
+/// The two models are Core ML conversions of the PC version's ONNX files (see `ModelStore`).
 /// Everything here runs on `queue`.
 final class FaceAnalyzer {
     static let shared = FaceAnalyzer()
@@ -33,11 +31,8 @@ final class FaceAnalyzer {
     private(set) var loaded = false
     private(set) var provider = ""           // which engines the models run on, for the readout
 
-    private var env: ORTEnv?
-    private var detector: ORTSession?
-    private var parser: ORTSession?
-    private var detectorInput = "", parserInput = "", parserOutput = ""
-    private var detectorOutputs: [String] = []
+    private var detector: MLModel?
+    private var parser: MLModel?
 
     // running state (per video)
     private var skinEMA: [Float] = []
@@ -50,35 +45,30 @@ final class FaceAnalyzer {
     private static let skinClasses: Set<Int> = [1, 10, 14]
     private static let featureClasses: Set<Int> = [2, 3, 4, 5, 6, 11, 12, 13, 17]
 
-    /// Loads both models. Slow the first time (Core ML compiles them); call on `queue`.
-    func load(detectorPath: String, parserPath: String) throws {
+    /// Loads both compiled models. Slow the first time on a device (Core ML prepares them for
+    /// its neural engine); call on `queue`.
+    func load(detector detectorURL: URL, parser parserURL: URL) throws {
         guard !loaded else { return }
-        let env = try ORTEnv(loggingLevel: ORTLoggingLevel.warning)
-        var notes: [String] = []
-        func session(_ path: String, name: String) throws -> ORTSession {
-            let options = try ORTSessionOptions()
-            try options.setGraphOptimizationLevel(.all)
-            do {
-                let coreML = ORTCoreMLExecutionProviderOptions()
-                coreML.enableOnSubgraphs = true
-                try options.appendCoreMLExecutionProvider(with: coreML)
-                notes.append("\(name): Core ML")
-            } catch {
-                notes.append("\(name): CPU")
-            }
-            return try ORTSession(env: env, modelPath: path, sessionOptions: options)
-        }
-        let detector = try session(detectorPath, name: "detect")
-        let parser = try session(parserPath, name: "parse")
-        detectorInput = try detector.inputNames().first ?? "input.1"
-        detectorOutputs = try detector.outputNames()
-        parserInput = try parser.inputNames().first ?? "input"
-        parserOutput = try parser.outputNames().first ?? "output"
-        self.env = env
-        self.detector = detector
-        self.parser = parser
-        provider = notes.joined(separator: ", ")
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .all
+        detector = try MLModel(contentsOf: detectorURL, configuration: configuration)
+        parser = try MLModel(contentsOf: parserURL, configuration: configuration)
+        provider = "Core ML"
         loaded = true
+    }
+
+    /// Runs a model on one planar float picture (1 x 3 x side x side).
+    private func run(_ model: MLModel, tensor: NSMutableData, side: Int) throws -> MLFeatureProvider {
+        try withExtendedLifetime(tensor) {
+            let plane = side * side
+            let array = try MLMultiArray(
+                dataPointer: tensor.mutableBytes, shape: [1, 3, NSNumber(value: side), NSNumber(value: side)],
+                dataType: .float32,
+                strides: [NSNumber(value: 3 * plane), NSNumber(value: plane), NSNumber(value: side), 1],
+                deallocator: nil)
+            let input = try MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureValue(multiArray: array)])
+            return try model.prediction(from: input)
+        }
     }
 
     /// A new video: forget the running masks and brightness.
@@ -109,7 +99,7 @@ final class FaceAnalyzer {
         result.height = hq
 
         // faces: score >= 0.6 and at least 5% of the frame's height
-        let found = try detect(image, session: detector).filter {
+        let found = try detect(image, model: detector).filter {
             $0.score >= 0.6 && $0.box.height >= 0.05 * CGFloat(image.height)
         }
         let detected = CFAbsoluteTimeGetCurrent()
@@ -118,7 +108,7 @@ final class FaceAnalyzer {
         var skin = [UInt8](repeating: 0, count: wq * hq)
         var feat = [UInt8](repeating: 0, count: wq * hq)
         for face in found {
-            let (faceSkin, faceFeat, region) = try parse(image, box: face.box, session: parser, wq: wq, hq: hq)
+            let (faceSkin, faceFeat, region) = try parse(image, box: face.box, model: parser, wq: wq, hq: hq)
             // a detection whose box holds under 15% skin is not a face (body parts do get detected)
             let bx0 = max(0, Int(face.box.minX) / q), by0 = max(0, Int(face.box.minY) / q)
             let bx1 = min(wq, Int(face.box.maxX) / q), by1 = min(hq, Int(face.box.maxY) / q)
@@ -198,7 +188,7 @@ final class FaceAnalyzer {
         var score: Float
     }
 
-    private func detect(_ image: BGRAImage, session: ORTSession, threshold: Float = 0.5, nms: Float = 0.4) throws -> [Face] {
+    private func detect(_ image: BGRAImage, model: MLModel, threshold: Float = 0.5, nms: Float = 0.4) throws -> [Face] {
         let size = 640
         let scale = Double(size) / Double(max(image.width, image.height))
         // the frame scaled into the top left of a black 640 square
@@ -206,24 +196,22 @@ final class FaceAnalyzer {
         let canvas = ImageOps.crop(image, rect: fit, outW: size, outH: size)
         let gain = SIMD3<Float>(repeating: 1 / 128)
         let offset = SIMD3<Float>(repeating: -127.5 / 128)
-        let input = try ORTValue(
-            tensorData: ImageOps.tensor(canvas, width: size, height: size, gain: gain, offset: offset),
-            elementType: ORTTensorElementDataType.float, shape: [1, 3, NSNumber(value: size), NSNumber(value: size)])
-        let outputs = try session.run(withInputs: [detectorInput: input], outputNames: Set(detectorOutputs), runOptions: nil)
+        let outputs = try run(
+            model, tensor: ImageOps.tensor(canvas, width: size, height: size, gain: gain, offset: offset), side: size)
 
-        // tell the nine outputs apart by their size: per stride, scores (n), boxes (4n), keypoints (10n)
-        var arrays: [[Float]] = []
-        for name in detectorOutputs {
-            guard let value = outputs[name] else { continue }
-            let data = try value.tensorData() as Data
-            arrays.append(data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
+        // per stride: scores (n), boxes (4n); the keypoints aren't used
+        func floats(_ name: String) -> [Float]? {
+            guard let array = outputs.featureValue(for: name)?.multiArrayValue else { return nil }
+            return MLShapedArray<Float>(converting: array).scalars
         }
         var faces: [Face] = []
         for stride in [8, 16, 32] {
             let grid = size / stride
             let n = grid * grid * 2
-            guard let scores = arrays.first(where: { $0.count == n }),
-                  let boxes = arrays.first(where: { $0.count == n * 4 }) else { continue }
+            guard let scores = floats("score_\(stride)"), let boxes = floats("bbox_\(stride)"),
+                  scores.count == n, boxes.count == n * 4 else {
+                throw StashAPI.Failure(message: "The face detector's output isn't the expected shape.")
+            }
             for i in 0..<n where scores[i] >= threshold {
                 let cell = i / 2
                 let cx = Float(cell % grid * stride), cy = Float(cell / grid * stride)
@@ -257,38 +245,23 @@ final class FaceAnalyzer {
     private struct Region { var x0 = 0, y0 = 0, x1 = 0, y1 = 0 }
 
     /// Labels a 512 crop around the face and returns its skin and feature pixels on the 1/q canvas.
-    private func parse(_ image: BGRAImage, box: CGRect, session: ORTSession, wq: Int, hq: Int) throws -> ([UInt8], [UInt8], Region) {
+    private func parse(_ image: BGRAImage, box: CGRect, model: MLModel, wq: Int, hq: Int) throws -> ([UInt8], [UInt8], Region) {
         let q = Double(FaceAnalyzer.q)
         let side = Double(max(box.width, box.height)) * 1.7
         let cx = Double(box.midX), cy = Double(box.midY)
         let rect = CGRect(x: cx - side / 2, y: cy - side / 2, width: side, height: side)
         let crop = ImageOps.crop(image, rect: rect, outW: 512, outH: 512)
         let mean = SIMD3<Float>(0.485, 0.456, 0.406), std = SIMD3<Float>(0.229, 0.224, 0.225)
-        let input = try ORTValue(
-            tensorData: ImageOps.tensor(crop, width: 512, height: 512, gain: 1 / (255 * std), offset: -mean / std),
-            elementType: ORTTensorElementDataType.float, shape: [1, 3, 512, 512])
-        let outputs = try session.run(withInputs: [parserInput: input], outputNames: [parserOutput], runOptions: nil)
+        let outputs = try run(
+            model, tensor: ImageOps.tensor(crop, width: 512, height: 512, gain: 1 / (255 * std), offset: -mean / std),
+            side: 512)
         var skin = [UInt8](repeating: 0, count: wq * hq), feat = [UInt8](repeating: 0, count: wq * hq)
         var region = Region()
-        guard let value = outputs[parserOutput] else { return (skin, feat, region) }
-        let data = try value.tensorData() as Data
-        let plane = 512 * 512
-        let classes = data.count / MemoryLayout<Float>.stride / plane
-        guard classes >= 18 else { return (skin, feat, region) }
-
-        // arg max over the classes, then two lookups: is it skin, is it a feature
-        var label = [UInt8](repeating: 0, count: plane)
-        data.withUnsafeBytes { raw in
-            let v = raw.bindMemory(to: Float.self)
-            var best = [Float](repeating: 0, count: plane)
-            for i in 0..<plane { best[i] = v[i] }
-            for c in 1..<classes {
-                let at = c * plane
-                for i in 0..<plane where v[at + i] > best[i] {
-                    best[i] = v[at + i]
-                    label[i] = UInt8(c)
-                }
-            }
+        // the model ends in an arg max: one class number a pixel
+        guard let array = outputs.featureValue(for: "classes")?.multiArrayValue else { return (skin, feat, region) }
+        let label = MLShapedArray<Int32>(converting: array).scalars
+        guard label.count == 512 * 512 else {
+            throw StashAPI.Failure(message: "The face parser's output isn't the expected shape.")
         }
         var isSkin = [Bool](repeating: false, count: 256), isFeat = [Bool](repeating: false, count: 256)
         for c in FaceAnalyzer.skinClasses { isSkin[c] = true }
@@ -306,7 +279,7 @@ final class FaceAnalyzer {
             for x in region.x0..<region.x1 {
                 let u = Int(((Double(x) + 0.5) * q - rect.minX) * toCrop)
                 guard u >= 0, u < 512 else { continue }
-                let l = Int(label[v * 512 + u])
+                let l = Int(label[v * 512 + u]) & 255
                 if isSkin[l] { skin[y * wq + x] = 1 }
                 if isFeat[l] { feat[y * wq + x] = 1 }
             }
@@ -343,22 +316,3 @@ final class FaceAnalyzer {
         return nil
     }
 }
-#else
-/// Built without ONNX Runtime: the app has nothing to run the face models with, so the beauty
-/// filter's controls stay hidden. (The Metal passes and the rest of the pipeline are in place.)
-final class FaceAnalyzer {
-    static let shared = FaceAnalyzer()
-    static let available = false
-
-    let queue = DispatchQueue(label: "beauty.analysis", qos: .userInitiated)
-    let provider = ""
-
-    func load(detectorPath: String, parserPath: String) throws {
-        throw StashAPI.Failure(message: "This build has no model runtime.")
-    }
-
-    func reset() {}
-
-    func analyse(_ buffer: CVPixelBuffer, whiteAmount: Float) throws -> BeautyResult { BeautyResult() }
-}
-#endif

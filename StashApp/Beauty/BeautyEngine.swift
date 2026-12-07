@@ -57,14 +57,14 @@ final class BeautyEngine {
         if !modelsLoaded {
             loading = true
             status = "Loading the face models (slow the first time)…"
-            let detector = ModelStore.path(ModelStore.models[0]).path
-            let parser = ModelStore.path(ModelStore.models[1]).path
+            let detector = ModelStore.compiled(ModelStore.models[0])
+            let parser = ModelStore.compiled(ModelStore.models[1])
             analyzer.queue.async {
                 var problem: String?
                 var provider = ""
                 let started = CFAbsoluteTimeGetCurrent()
                 do {
-                    try analyzer.load(detectorPath: detector, parserPath: parser)
+                    try analyzer.load(detector: detector, parser: parser)
                     provider = analyzer.provider
                 } catch {
                     problem = error.localizedDescription

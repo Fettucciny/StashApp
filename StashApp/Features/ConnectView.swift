@@ -101,15 +101,15 @@ struct SettingsView: View {
                 case .downloading(let what):
                     LabeledContent("Downloading", value: what)
                 case .missing:
-                    Button("Download the face models (111 MB)") { Task { await models.download() } }
+                    Button("Download the face models (56 MB)") { Task { await models.download(from: model.server) } }
                 case .failed(let why):
                     Text(why).foregroundStyle(.red)
-                    Button("Try again") { Task { await models.download() } }
+                    Button("Try again") { Task { await models.download(from: model.server) } }
                 }
             } header: {
                 Text("Beauty filter (美颜)")
             } footer: {
-                Text("Runs on this device. Stage 1: face smoothing and whitening. The 美颜 button is in the player, with the Metal renderer on. The models come from their public hosts (InsightFace SCRFD via Hugging Face, face-parsing via GitHub) and are checked against known checksums.")
+                Text("Runs on this device. Stage 1: face smoothing and whitening. The 美颜 button is in the player, with the Metal renderer on. The models are fetched from the Stash server, checked against known checksums and prepared for this device.")
             }
             }
             Section("About") {

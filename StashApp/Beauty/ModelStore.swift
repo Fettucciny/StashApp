@@ -1,30 +1,43 @@
+import CoreML
 import CryptoKit
 import Foundation
 import Observation
 
-/// The beauty filter's face models. They are not part of the app: the phone downloads them once
-/// from their public hosts into Application Support and checks each file's SHA-256.
+/// The beauty filter's face models. They are not part of the app: they are Core ML conversions
+/// of the PC version's models, kept on the Stash server (a served folder), and the phone fetches
+/// them once into Application Support, checks every file's SHA-256 and compiles them for this device.
 @MainActor
 @Observable
 final class ModelStore {
     static let shared = ModelStore()
 
-    struct Model {
-        let file: String
-        let what: String
-        let url: String
+    struct Part {
+        let path: String
         let sha256: String
-        let megabytes: Int
     }
 
-    /// Same files as `Tools\Unraid\beauty-filter\models` on the PC (hashes taken from those).
+    struct Model {
+        let name: String
+        let what: String
+        let megabytes: Int
+        let parts: [Part]
+    }
+
+    /// Where the packages are on the Stash server (Stash setting `custom_served_folders`).
+    static let serverFolder = "custom/beauty-models"
+
+    /// Made by the private conversion project (StashApp-models); hashes from its report.
     static let models = [
-        Model(file: "det_10g.onnx", what: "face detector",
-              url: "https://huggingface.co/immich-app/buffalo_l/resolve/main/detection/model.onnx",
-              sha256: "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91", megabytes: 17),
-        Model(file: "faceparse_resnet34.onnx", what: "face parsing",
-              url: "https://github.com/yakhyo/face-parsing/releases/download/weights/resnet34.onnx",
-              sha256: "5b805bba7b5660ab7070b5a381dcf75e5b3e04199f1e9387232a77a00095102e", megabytes: 94),
+        Model(name: "scrfd10g", what: "face detector", megabytes: 9, parts: [
+            Part(path: "Manifest.json", sha256: "c09441ff94dea0908ec78a53aeeea2db86fcb667096b941e4c3f3f37deff9ccf"),
+            Part(path: "Data/com.apple.CoreML/model.mlmodel", sha256: "18c0a086f378dfa1280a0e6963fcb995b2ba5128fdf1a6ed32a14cd2077d7bb7"),
+            Part(path: "Data/com.apple.CoreML/weights/weight.bin", sha256: "f296dbd7c5972494d76b4c1d24d536dabe6660fe3384605c1ee064c8b0bfd940"),
+        ]),
+        Model(name: "faceparse", what: "face parsing", megabytes: 47, parts: [
+            Part(path: "Manifest.json", sha256: "98d4041d2f5f3f3ed8e2dd91719cb8750f6ab559de3ca19897e13c140f18846a"),
+            Part(path: "Data/com.apple.CoreML/model.mlmodel", sha256: "7d443ec30f2dd8d2ce7a22a3fd263e371ab42bc3da5df7ba62016b89dc7658a3"),
+            Part(path: "Data/com.apple.CoreML/weights/weight.bin", sha256: "e0115156d436d006cdd70c48ff63acecb7ae4b995b6e09506eafc0355793acd9"),
+        ]),
     ]
 
     enum State: Equatable {
@@ -37,7 +50,7 @@ final class ModelStore {
     private(set) var state: State = .missing
 
     init() {
-        state = ModelStore.models.allSatisfy { FileManager.default.fileExists(atPath: ModelStore.path($0).path) } ? .ready : .missing
+        state = ModelStore.models.allSatisfy { FileManager.default.fileExists(atPath: ModelStore.compiled($0).path) } ? .ready : .missing
     }
 
     var ready: Bool { state == .ready }
@@ -47,36 +60,55 @@ final class ModelStore {
         return base.appendingPathComponent("models", isDirectory: true)
     }
 
-    nonisolated static func path(_ model: Model) -> URL { folder.appendingPathComponent(model.file) }
+    /// The compiled model the app loads.
+    nonisolated static func compiled(_ model: Model) -> URL {
+        folder.appendingPathComponent(model.name + ".mlmodelc", isDirectory: true)
+    }
 
-    func download() async {
+    func download(from server: Server?) async {
         if case .downloading = state { return }
+        guard let server else {
+            state = .failed("Connect to the Stash server first.")
+            return
+        }
+        let files = FileManager.default
         do {
-            try FileManager.default.createDirectory(at: ModelStore.folder, withIntermediateDirectories: true)
+            try files.createDirectory(at: ModelStore.folder, withIntermediateDirectories: true)
             for (n, model) in ModelStore.models.enumerated() {
-                let target = ModelStore.path(model)
-                if FileManager.default.fileExists(atPath: target.path) { continue }
+                let target = ModelStore.compiled(model)
+                if files.fileExists(atPath: target.path) { continue }
                 let label = "\(model.what) (\(n + 1) of \(ModelStore.models.count), \(model.megabytes) MB)"
                 state = .downloading(label)
-                guard let url = URL(string: model.url) else { continue }
-                let watcher = ProgressWatcher { [weak self] fraction in
-                    Task { @MainActor in
-                        guard let self, case .downloading = self.state else { return }
-                        self.state = .downloading("\(label) \(Int(fraction * 100))%")
+                let package = files.temporaryDirectory.appendingPathComponent(model.name + ".mlpackage", isDirectory: true)
+                try? files.removeItem(at: package)
+                for part in model.parts {
+                    let address = "\(server.base.absoluteString)/\(ModelStore.serverFolder)/\(model.name).mlpackage/\(part.path)"
+                    guard let url = server.media(address) else { continue }
+                    let watcher = ProgressWatcher { [weak self] fraction in
+                        Task { @MainActor in
+                            guard let self, case .downloading = self.state, part.path.hasSuffix(".bin") else { return }
+                            self.state = .downloading("\(label) \(Int(fraction * 100))%")
+                        }
                     }
+                    let (file, response) = try await URLSession.shared.download(from: url, delegate: watcher)
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                        throw StashAPI.Failure(message: "The server doesn't have the \(model.what) (answer \(code)). The models folder may not be set up on it yet.")
+                    }
+                    let digest = try await Task.detached { try ModelStore.sha256(of: file) }.value
+                    guard digest == part.sha256 else {
+                        try? files.removeItem(at: file)
+                        throw StashAPI.Failure(message: "The \(model.what) file isn't the expected one (checksum differs).")
+                    }
+                    let place = package.appendingPathComponent(part.path)
+                    try files.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try files.moveItem(at: file, to: place)
                 }
-                let (file, response) = try await URLSession.shared.download(from: url, delegate: watcher)
-                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                    throw StashAPI.Failure(message: "The download of the \(model.what) was refused.")
-                }
-                state = .downloading("checking the \(model.what)")
-                let digest = try await Task.detached { try ModelStore.sha256(of: file) }.value
-                guard digest == model.sha256 else {
-                    try? FileManager.default.removeItem(at: file)
-                    throw StashAPI.Failure(message: "The \(model.what) file isn't the expected one (checksum differs).")
-                }
-                try? FileManager.default.removeItem(at: target)
-                try FileManager.default.moveItem(at: file, to: target)
+                state = .downloading("preparing the \(model.what)")
+                let built = try await MLModel.compileModel(at: package)
+                try? files.removeItem(at: target)
+                try files.moveItem(at: built, to: target)
+                try? files.removeItem(at: package)
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 var keep = target
@@ -89,7 +121,7 @@ final class ModelStore {
     }
 
     func remove() {
-        for model in ModelStore.models { try? FileManager.default.removeItem(at: ModelStore.path(model)) }
+        for model in ModelStore.models { try? FileManager.default.removeItem(at: ModelStore.compiled(model)) }
         state = .missing
     }
 
