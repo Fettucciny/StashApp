@@ -90,7 +90,7 @@ func maskTests(folder: String, lm: [SIMD2<Double>], width: Int, height: Int, che
         }
     }
     check(outside == 0, "nothing drawn away from the face (\(outside))")
-    check(abs(canvas.eyeDistance - 4 * simd_length((lm[87] + lm[93]) / 2 - (lm[33] + lm[35]) / 2) / 4) < canvas.eyeDistance * 0.2,
-          "eye distance \(canvas.eyeDistance) px")
+    let eyes = simd_length(lm[87..<97].reduce(.zero, +) / 10 - lm[33..<43].reduce(.zero, +) / 10)
+    check(abs(canvas.eyeDistance - eyes) < eyes * 0.1, "eye distance \(canvas.eyeDistance) px (\(eyes))")
     print("  canvas \(canvas.width)x\(canvas.height) in \(String(format: "%.1f", regionMs)) ms")
 }

@@ -87,17 +87,22 @@ enum RegionMasks {
                     ctx.translateBy(x: 0.5, y: 0.5)
                     ctx.setLineCap(.round)
                     ctx.setLineJoin(.round)
+                    // OpenCV, which the PC version draws with, counts the pixels on a shape's edge as
+                    // inside it and draws lines a little wider than asked: the same is done here, so
+                    // the masks have the sizes the strengths were tuned for.
                     func fill(_ points: [CGPoint], _ value: CGFloat) {
                         guard points.count > 2 else { return }
                         ctx.setFillColor(gray: value, alpha: 1)
+                        ctx.setStrokeColor(gray: value, alpha: 1)
+                        ctx.setLineWidth(1)
                         ctx.beginPath()
                         ctx.addLines(between: points)
                         ctx.closePath()
-                        ctx.fillPath()
+                        ctx.drawPath(using: .fillStroke)
                     }
                     func stroke(_ points: [CGPoint], _ value: CGFloat, _ width: CGFloat) {
                         ctx.setStrokeColor(gray: value, alpha: 1)
-                        ctx.setLineWidth(width)
+                        ctx.setLineWidth(width + 1.5)
                         ctx.beginPath()
                         ctx.addLines(between: points)
                         ctx.strokePath()
@@ -108,7 +113,7 @@ enum RegionMasks {
                         ctx.translateBy(x: c.x, y: c.y)
                         ctx.rotate(by: CGFloat(turn))
                         ctx.setFillColor(gray: value, alpha: 1)
-                        ctx.fillEllipse(in: CGRect(x: -a, y: -b, width: 2 * a, height: 2 * b))
+                        ctx.fillEllipse(in: CGRect(x: -a - 0.5, y: -b - 0.5, width: 2 * a + 1, height: 2 * b + 1))
                         ctx.restoreGState()
                     }
                     switch channel {
