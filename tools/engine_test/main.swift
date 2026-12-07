@@ -180,7 +180,29 @@ if arguments.count > 6 {
     pump(0.5)
     check(abs(engine.state.time - paused) < 0.02, "paused clock stays (\(paused))")
 
+    // after a seek the clock must run at normal speed, and frames must come at the file's rate
     engine.setPlaying(true)
+    engine.seek(to: 1.0)
+    shown.removeAll()
+    let asked1 = Date()
+    while shown.isEmpty, Date().timeIntervalSince(asked1) < 6 { pump(0.05) }
+    let clock0 = engine.state.time
+    let wall0 = Date()
+    shown.removeAll()
+    var samples: [String] = []
+    for _ in 0..<8 {
+        pump(0.25)
+        let s = engine.state
+        samples.append(String(format: "%.2f/%.2f%@", Date().timeIntervalSince(wall0), s.time - clock0, s.waiting ? "w" : ""))
+    }
+    let ran = Date().timeIntervalSince(wall0)
+    let advanced = engine.state.time - clock0
+    print("  after a seek to 1.0 (wall/clock): \(samples.joined(separator: " "))")
+    check(abs(advanced - ran) < 0.2, "clock ran \(String(format: "%.2f", advanced)) s in \(String(format: "%.2f", ran)) s after a seek")
+    let expected = Double(wantFrames) / wantSeconds * ran
+    check(Double(shown.count) > expected * 0.6 && Double(shown.count) < expected * 1.1,
+          "frames shown after the seek: \(shown.count) (the file has \(Int(expected)) in that time)")
+
     engine.seek(to: wantSeconds * 0.7)
     shown.removeAll()
     // the test files have one key frame, so the engine decodes everything up to the target first:
