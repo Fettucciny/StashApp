@@ -92,6 +92,7 @@ struct SettingsView: View {
             } footer: {
                 Text("Draws each video frame through the app's own Metal pipeline, which the on-phone beauty filter will use. Turn off to compare with Apple's standard video layer.")
             }
+            if FaceAnalyzer.available {
             Section {
                 switch models.state {
                 case .ready:
@@ -109,6 +110,7 @@ struct SettingsView: View {
                 Text("Beauty filter (美颜)")
             } footer: {
                 Text("Runs on this device. Stage 1: face smoothing and whitening. The 美颜 button is in the player, with the Metal renderer on. The models come from their public hosts (InsightFace SCRFD via Hugging Face, face-parsing via GitHub) and are checked against known checksums.")
+            }
             }
             Section("About") {
                 LabeledContent("App version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")

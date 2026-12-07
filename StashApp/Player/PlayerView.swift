@@ -65,7 +65,7 @@ struct PlayerView: View {
                 }
                 Text(scene.displayTitle).font(.subheadline).lineLimit(1)
                 Spacer()
-                if app.useMetal {
+                if app.useMetal && FaceAnalyzer.available {
                     Button {
                         model.beauty.setEnabled(!model.beauty.enabled)
                     } label: {

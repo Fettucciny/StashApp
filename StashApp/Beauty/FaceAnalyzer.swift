@@ -1,6 +1,8 @@
 import CoreVideo
 import Foundation
+#if canImport(onnxruntime_objc)
 import onnxruntime_objc
+#endif
 
 /// What one analysis hands to the renderer. Masks are at 1/4 of the frame, two bytes a pixel:
 /// byte 0 = where to smooth (face skin without brows, eyes, lips, hair), byte 1 = where to whiten.
@@ -18,12 +20,14 @@ struct BeautyResult {
     var totalMs = 0.0
 }
 
+#if canImport(onnxruntime_objc)
 /// Stage 1 of the beauty filter's analysis, a port of `beauty.py` (`SCRFD`, `FaceParser`,
 /// `Beauty.analyse`) and the mask handling in `live.py`: find faces, label their pixels, keep
 /// running masks. Landmarks, the body mask and the female-only check are later stages.
 /// Everything here runs on `queue`.
 final class FaceAnalyzer {
     static let shared = FaceAnalyzer()
+    static let available = true
 
     let queue = DispatchQueue(label: "beauty.analysis", qos: .userInitiated)
     private(set) var loaded = false
@@ -339,3 +343,22 @@ final class FaceAnalyzer {
         return nil
     }
 }
+#else
+/// Built without ONNX Runtime: the app has nothing to run the face models with, so the beauty
+/// filter's controls stay hidden. (The Metal passes and the rest of the pipeline are in place.)
+final class FaceAnalyzer {
+    static let shared = FaceAnalyzer()
+    static let available = false
+
+    let queue = DispatchQueue(label: "beauty.analysis", qos: .userInitiated)
+    let provider = ""
+
+    func load(detectorPath: String, parserPath: String) throws {
+        throw StashAPI.Failure(message: "This build has no model runtime.")
+    }
+
+    func reset() {}
+
+    func analyse(_ buffer: CVPixelBuffer, whiteAmount: Float) throws -> BeautyResult { BeautyResult() }
+}
+#endif
