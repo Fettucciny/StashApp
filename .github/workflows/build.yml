@@ -1,0 +1,64 @@
+name: Build
+
+# Generates the Xcode project from project.yml (XcodeGen), builds without signing and uploads
+# an unsigned .ipa as a workflow artifact (SideStore / Sideloadly re-sign it on install).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build (no code signing)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project StashApp.xcodeproj \
+            -scheme StashApp \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            MARKETING_VERSION="1.0.${{ github.run_number }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            build | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          test -f build/Build/Products/Release-iphoneos/StashApp.app/StashApp || { grep -E "error:" build.log | sort -u | head -60; exit 1; }
+
+      - name: Warnings in our code
+        run: |
+          grep -E "/StashApp/[^ ]+\.(swift|metal):[0-9]+:[0-9]+: warning:" build.log | sort -u | head -40 || true
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p out/Payload
+          cp -R build/Build/Products/Release-iphoneos/StashApp.app out/Payload/
+          (cd out && zip -qry ../StashApp-unsigned.ipa Payload)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StashApp-1.0.${{ github.run_number }}-unsigned
+          path: StashApp-unsigned.ipa
+          if-no-files-found: error

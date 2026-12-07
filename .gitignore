@@ -1,0 +1,11 @@
+*.xcodeproj
+StashApp/Support/Info.plist
+build/
+out/
+*.ipa
+build.log
+.DS_Store
+xcuserdata/
+
+# session notes (mention the home server and library; not for a public repo)
+CLAUDE.md
