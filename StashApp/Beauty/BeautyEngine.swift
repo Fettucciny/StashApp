@@ -22,6 +22,10 @@ final class BeautyEngine {
     @ObservationIgnored private(set) var maskTexture: MTLTexture?
     @ObservationIgnored private(set) var gamma: Float = 1
     @ObservationIgnored private(set) var faceHeight: Float = 0
+    /// The part of the picture the masks touch; nil = nothing to filter in this frame.
+    @ObservationIgnored private(set) var region: SIMD4<Float>?
+    /// Goes up whenever what the renderer draws with has changed (so it knows to draw again).
+    @ObservationIgnored private(set) var version = 0
 
     @ObservationIgnored private var busy = false
     @ObservationIgnored private var loading = false
@@ -32,6 +36,7 @@ final class BeautyEngine {
 
     func setEnabled(_ on: Bool) {
         enabled = on
+        version += 1
         if !on {
             status = ""
         } else if !ModelStore.shared.ready {
@@ -46,6 +51,8 @@ final class BeautyEngine {
         maskTexture = nil
         gamma = 1
         faceHeight = 0
+        region = nil
+        version += 1
         let analyzer = FaceAnalyzer.shared
         analyzer.queue.async { analyzer.reset() }
     }
@@ -122,6 +129,8 @@ final class BeautyEngine {
         }
         gamma = result.gamma
         faceHeight = result.faceHeight
+        region = result.region
+        version += 1
 
         let now = CFAbsoluteTimeGetCurrent()
         if lastResult > 0 {

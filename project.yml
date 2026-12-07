@@ -45,3 +45,12 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"        # iPhone and iPad
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_PREVIEWS: YES
+        # FFmpeg (reading files, decoding audio) for the app's own playback engine: static
+        # libraries built by tools/build_ffmpeg.sh into vendor/ffmpeg (not committed).
+        SWIFT_OBJC_BRIDGING_HEADER: StashApp/Engine/StashApp-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(SRCROOT)/vendor/ffmpeg/include
+        LIBRARY_SEARCH_PATHS: $(SRCROOT)/vendor/ffmpeg/lib
+        OTHER_LDFLAGS: -lavformat -lavcodec -lswresample -lavutil -lz -framework Security -framework CoreFoundation
+        GCC_OPTIMIZATION_LEVEL: 3
+        SWIFT_OPTIMIZATION_LEVEL: -O
+        SWIFT_COMPILATION_MODE: wholemodule

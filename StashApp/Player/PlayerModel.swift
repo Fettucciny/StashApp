@@ -1,11 +1,13 @@
 import AVFoundation
 import Observation
 
-/// One way to play a scene: the original file, or one of Stash's live HLS transcodes.
+/// One way to play a scene: the original file through Apple's player, the original file through
+/// the app's own engine ("Direct"), or one of Stash's live HLS transcodes.
 struct StreamOption: Identifiable, Hashable {
     let id: String
     let label: String
     let url: URL
+    var engine = false
 }
 
 @MainActor
@@ -14,7 +16,7 @@ final class PlayerModel {
     let scene: StashScene
     let options: [StreamOption]
     let player = AVPlayer()
-    /// Decoded frames for the Metal renderer (BGRA, Metal-compatible).
+    /// Decoded frames of Apple's player for the Metal renderer (BGRA, Metal-compatible).
     let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
         kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
         kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -32,9 +34,16 @@ final class PlayerModel {
     /// True once the Metal renderer has received a frame of the current stream. Until then the
     /// player shows Apple's own video layer, so a stream Metal gets no frames from still plays.
     var metalFrames = false
+    /// What the app's engine found in the file (container, codecs, decoder), or why it gave up.
+    var engineNote = ""
+
+    /// Where the Metal renderer takes its frames from right now.
+    @ObservationIgnored private(set) var frameSource: FrameSource?
 
     @ObservationIgnored private let server: Server
-    @ObservationIgnored private var observer: Any?
+    @ObservationIgnored private let itemFrames: PlayerItemFrames
+    @ObservationIgnored private var engine: DirectEngine?
+    @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ready: NSKeyValueObservation?
     @ObservationIgnored private var played = 0.0          // seconds actually played since the last save
     @ObservationIgnored private var sinceSave = 0.0
@@ -44,18 +53,18 @@ final class PlayerModel {
 
     private static let tick = 0.25
 
-    init(scene: StashScene, server: Server) {
+    /// `direct`: offer the app's own engine (it draws through Metal only).
+    init(scene: StashScene, server: Server, direct: Bool) {
         self.scene = scene
         self.server = server
         self.duration = scene.duration
-        self.options = PlayerModel.streams(for: scene, server: server)
+        self.options = PlayerModel.streams(for: scene, server: server, direct: direct)
+        self.itemFrames = PlayerItemFrames(output: output)
 
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
 
-        observer = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: PlayerModel.tick, preferredTimescale: 600), queue: .main
-        ) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: PlayerModel.tick, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
         }
 
@@ -69,34 +78,60 @@ final class PlayerModel {
         }
     }
 
-    /// The original file when iOS can play it as it is (MP4/MOV with H.264 or HEVC), then Stash's HLS
-    /// streams. Everything else (MKV, WMV, …) plays through an HLS transcode on the server.
-    static func streams(for scene: StashScene, server: Server) -> [StreamOption] {
+    /// In order of preference:
+    /// - "Original": the file as it is through Apple's player (MP4/MOV with H.264 or HEVC);
+    /// - "Direct": the file as it is through the app's engine (any container, H.264 or HEVC),
+    ///   so Matroska files play without the server transcoding them;
+    /// - Stash's HLS transcodes, for everything else and as the fallback.
+    static func streams(for scene: StashScene, server: Server, direct: Bool) -> [StreamOption] {
         let codec = (scene.files.first?.videoCodec ?? "").lowercased()
         let playableCodec = ["h264", "hevc", "h265"].contains(codec)
-        var direct: [StreamOption] = []
+        var original: [StreamOption] = []
+        var engine: [StreamOption] = []
         var hls: [StreamOption] = []
         for stream in scene.sceneStreams {
             guard let url = server.media(stream.url) else { continue }
             let mime = (stream.mimeType ?? "").lowercased()
             if mime == "application/vnd.apple.mpegurl" {
                 hls.append(StreamOption(id: stream.url, label: stream.label ?? "HLS", url: url))
-            } else if url.path.hasSuffix("/stream"), playableCodec,
-                      ["video/mp4", "video/quicktime", "video/x-m4v"].contains(mime) {
-                direct.append(StreamOption(id: stream.url, label: "Original", url: url))
+            } else if url.path.hasSuffix("/stream"), playableCodec {
+                if ["video/mp4", "video/quicktime", "video/x-m4v"].contains(mime) {
+                    original.append(StreamOption(id: stream.url, label: "Original", url: url))
+                }
+                if direct, engine.isEmpty {
+                    engine.append(StreamOption(id: "direct:" + stream.url, label: "Direct", url: url, engine: true))
+                }
             }
         }
-        return direct + hls
+        return original + engine + hls
     }
 
     func load(_ option: StreamOption, at start: Double) {
+        engine?.close()
+        engine = nil
+        ready = nil
+        if let old = player.currentItem, old.outputs.contains(output) { old.remove(output) }
+        metalFrames = false
+        current = option
+        failure = nil
+        beauty.reset()
+        waiting = true
+        time = start
+
+        if option.engine {
+            player.replaceCurrentItem(with: nil)
+            let made = DirectEngine(url: option.url.absoluteString, start: start)
+            engine = made
+            frameSource = made
+            return
+        }
+
+        frameSource = itemFrames
         var settings: [String: Any] = [:]
         if !server.apiKey.isEmpty {
             settings["AVURLAssetHTTPHeaderFieldsKey"] = ["ApiKey": server.apiKey]
         }
         let item = AVPlayerItem(asset: AVURLAsset(url: option.url, options: settings))
-        if let old = player.currentItem, old.outputs.contains(output) { old.remove(output) }
-        metalFrames = false
         // The frame output is attached once the item is ready: attached earlier, an HLS stream
         // can play with sound and never hand over a frame.
         let output = self.output
@@ -107,13 +142,8 @@ final class PlayerModel {
             }
         }
         player.replaceCurrentItem(with: item)
-        current = option
-        failure = nil
-        beauty.reset()
-        waiting = true
         if start > 0 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-            time = start
         }
         player.play()
     }
@@ -123,36 +153,75 @@ final class PlayerModel {
         load(option, at: time)
     }
 
+    /// The current stream failed: try the next one down the list. False when there is none.
+    private func fallBack() -> Bool {
+        guard let current, let at = options.firstIndex(of: current), at + 1 < options.count else { return false }
+        load(options[at + 1], at: time)
+        return true
+    }
+
     func togglePlay() {
-        if player.timeControlStatus == .paused { player.play() } else { player.pause() }
+        if let engine {
+            engine.setPlaying(!engine.wantsToPlay)
+        } else if player.timeControlStatus == .paused {
+            player.play()
+        } else {
+            player.pause()
+        }
+    }
+
+    func pause() {
+        if let engine { engine.setPlaying(false) } else { player.pause() }
     }
 
     func seek(to seconds: Double) {
         let target = max(0, duration > 0 ? min(seconds, duration - 1) : seconds)
         time = target
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        if let engine {
+            engine.seek(to: target)
+        } else {
+            player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+        }
     }
 
     func skip(_ seconds: Double) { seek(to: time + seconds) }
 
     private func update() {
         guard !closed else { return }
-        let now = player.currentTime().seconds
-        if now.isFinite { time = now }
-        playing = player.timeControlStatus == .playing
-        waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        if let item = player.currentItem {
-            let length = item.duration.seconds
-            if length.isFinite, length > 0 { duration = length }
-            if item.status == .failed, failure == nil {
-                // The original file can still be one iOS refuses (e.g. HEVC tagged hev1): fall back to HLS.
-                if let now = current, now.label == "Original",
-                   let next = options.first(where: { $0.label != "Original" }) {
-                    load(next, at: time)
-                    return
+        if let engine {
+            let state = engine.state
+            if let problem = state.failure {
+                let note = "Direct: " + problem
+                if fallBack() {
+                    engineNote = note
+                } else if failure == nil {
+                    engineNote = note
+                    failure = problem
+                    waiting = false
+                    playing = false
                 }
-                failure = item.error?.localizedDescription ?? "This stream can't be played."
-                waiting = false
+                return
+            }
+            time = state.time
+            if state.duration > 0 { duration = state.duration }
+            playing = state.playing
+            waiting = state.waiting
+            if engineNote != state.detail { engineNote = state.detail }
+        } else {
+            let now = player.currentTime().seconds
+            if now.isFinite, player.currentItem != nil { time = now }
+            playing = player.timeControlStatus == .playing
+            waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+            if let item = player.currentItem {
+                let length = item.duration.seconds
+                if length.isFinite, length > 0 { duration = length }
+                if item.status == .failed, failure == nil {
+                    // e.g. an original file iOS refuses after all (HEVC tagged hev1): next stream
+                    let problem = item.error?.localizedDescription ?? "This stream can't be played."
+                    if fallBack() { return }
+                    failure = problem
+                    waiting = false
+                }
             }
         }
         if playing {
@@ -181,9 +250,12 @@ final class PlayerModel {
         closed = true
         beauty.setEnabled(false)
         player.pause()
+        engine?.close()
+        engine = nil
+        frameSource = nil
         save()
-        if let observer { player.removeTimeObserver(observer) }
-        observer = nil
+        timer?.invalidate()
+        timer = nil
         ready = nil
         if let item = player.currentItem, item.outputs.contains(output) { item.remove(output) }
         player.replaceCurrentItem(with: nil)

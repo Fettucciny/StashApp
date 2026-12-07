@@ -4,6 +4,7 @@ import SwiftUI
 struct PlayerView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     let scene: StashScene
     @State private var model: PlayerModel?
     @State private var controls = true
@@ -22,7 +23,7 @@ struct PlayerView: View {
                     LayerVideoView(player: model.player)
                         .opacity(app.useMetal && model.metalFrames ? 0 : 1)
                     if app.useMetal {
-                        MetalVideoView(output: model.output, beauty: model.beauty) {
+                        MetalVideoView(source: { model.frameSource }, beauty: model.beauty) {
                             if !model.metalFrames { model.metalFrames = true }
                         }
                         .opacity(model.metalFrames ? 1 : 0)
@@ -52,8 +53,12 @@ struct PlayerView: View {
         .persistentSystemOverlays(controls ? .automatic : .hidden)
         .onAppear {
             if model == nil, let server = app.server {
-                model = PlayerModel(scene: scene, server: server)
+                model = PlayerModel(scene: scene, server: server, direct: app.useMetal)
             }
+        }
+        .onChange(of: phase) { _, now in
+            // the app's own engine can't decode or draw in the background
+            if now == .background, model?.current?.engine == true { model?.pause() }
         }
         .onDisappear { model?.close() }
     }
@@ -109,6 +114,14 @@ struct PlayerView: View {
                 .foregroundStyle(.white.opacity(0.7))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal)
+
+            if !model.engineNote.isEmpty {
+                Text(model.engineNote)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
 
             if !model.beauty.status.isEmpty {
                 Text(model.beauty.status)

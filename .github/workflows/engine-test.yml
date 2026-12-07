@@ -1,0 +1,57 @@
+name: Engine test
+
+# Runs the playback engine's core on a Mac: generated HEVC / H.264 files in Matroska and MP4 are
+# read with FFmpeg, decoded with VideoToolbox, and one is played through the engine's clock.
+
+on:
+  push:
+    branches: [main, engine]
+    paths:
+      - "StashApp/Engine/**"
+      - "tools/engine_test/**"
+      - ".github/workflows/engine-test.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: FFmpeg (Homebrew, for the test only)
+        run: |
+          brew install ffmpeg
+          ffmpeg -version | head -1
+
+      - name: Make test files
+        run: |
+          mkdir -p t
+          SRC="-f lavfi -i testsrc2=size=1280x720:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100"
+          ffmpeg -v error $SRC -t 6 -c:v libx265 -pix_fmt yuv420p10le -x265-params log-level=error -c:a eac3 -ac 6 t/hevc10_eac3.mkv
+          ffmpeg -v error $SRC -t 6 -c:v libx264 -bf 3 -c:a aac t/h264_aac.mkv
+          ffmpeg -v error $SRC -t 6 -c:v libx265 -x265-params log-level=error -tag:v hvc1 -c:a ac3 t/hevc_ac3.mp4
+          ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a dca -strict -2 -ar 48000 -ac 2 t/h264_dts.mkv
+          ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a flac t/h264_flac.mkv
+          ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a libopus t/h264_opus.mkv
+          ls -la t
+
+      - name: Build the test
+        run: |
+          FF=$(brew --prefix ffmpeg)
+          clang -O2 -c StashApp/Engine/demux.c -I"$FF/include" -o demux.o
+          swiftc -O -import-objc-header StashApp/Engine/StashApp-Bridging-Header.h \
+            StashApp/Engine/VideoDecoder.swift StashApp/Engine/DirectEngine.swift tools/engine_test/main.swift \
+            demux.o -I"$FF/include" -L"$FF/lib" -lavformat -lavcodec -lswresample -lavutil \
+            -o engine_test
+
+      - name: Run
+        run: |
+          status=0
+          ./engine_test t/hevc10_eac3.mkv 180 6 play || status=1
+          ./engine_test t/h264_aac.mkv 180 6 play || status=1
+          ./engine_test t/hevc_ac3.mp4 180 6 || status=1
+          ./engine_test t/h264_dts.mkv 180 6 || status=1
+          ./engine_test t/h264_flac.mkv 180 6 || status=1
+          ./engine_test t/h264_opus.mkv 180 6 || status=1
+          exit $status

@@ -51,12 +51,20 @@ fragment Pair beauty_blur(VideoVertex in [[stage_in]],
                           texture2d<float> first [[texture(0)]],
                           texture2d<float> second [[texture(1)]],
                           constant BlurParams &p [[buffer(0)]]) {
-    constexpr sampler s(filter::nearest, address::clamp_to_edge);
-    float4 a = float4(0), b = float4(0);
-    for (int i = -p.radius; i <= p.radius; i++) {
-        float2 uv = in.uv + p.step * float(i);
-        a += first.sample(s, uv);
-        b += second.sample(s, uv);
+    // A box filter with half the texture reads: a linear sample halfway between two texels is
+    // their average, so the texels go in pairs (the centre, and an odd one at each end, alone).
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float4 a = first.sample(s, in.uv), b = second.sample(s, in.uv);
+    int i = 1;
+    for (; i + 1 <= p.radius; i += 2) {
+        float2 o = p.step * (float(i) + 0.5);
+        a += 2.0 * (first.sample(s, in.uv + o) + first.sample(s, in.uv - o));
+        b += 2.0 * (second.sample(s, in.uv + o) + second.sample(s, in.uv - o));
+    }
+    if (i <= p.radius) {
+        float2 o = p.step * float(i);
+        a += first.sample(s, in.uv + o) + first.sample(s, in.uv - o);
+        b += second.sample(s, in.uv + o) + second.sample(s, in.uv - o);
     }
     float n = float(2 * p.radius + 1);
     Pair out;
@@ -96,9 +104,14 @@ fragment float4 beauty_final(VideoVertex in [[stage_in]],
     float3 I = frame.sample(s, in.uv).rgb;
     float2 mask = masks.sample(s, in.uv).rg;      // r: smooth here, g: whiten here
 
-    float3 smooth = coeffA.sample(s, in.uv).rgb * I + coeffB.sample(s, in.uv).rgb;
-    smooth += p.keep * (I - smooth);
-    float3 out = I + (smooth - I) * (mask.r * p.amount);
+    // the smoothing passes only run over the faces' rectangle: outside it the coefficient
+    // textures hold nothing meaningful, and the mask is zero there
+    float3 out = I;
+    if (mask.r > 0.001) {
+        float3 smooth = coeffA.sample(s, in.uv).rgb * I + coeffB.sample(s, in.uv).rgb;
+        smooth += p.keep * (I - smooth);
+        out = I + (smooth - I) * (mask.r * p.amount);
+    }
 
     if (p.gamma < 0.999) {
         // lift the luma by a gamma and scale the colour with it, so the skin keeps its hue

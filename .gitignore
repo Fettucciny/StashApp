@@ -13,3 +13,4 @@ CLAUDE.md
 Pods/
 *.xcworkspace
 Podfile.lock
+vendor/

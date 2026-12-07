@@ -11,6 +11,8 @@ struct BeautyResult {
     var faces = 0
     var rejected = 0
     var faceHeight: Float = 0          // tallest face box in frame pixels, 0 without a face
+    /// The part of the picture the masks touch (u0, v0, u1, v1 in 0...1); nil when they are empty.
+    var region: SIMD4<Float>?
     var gamma: Float = 1               // luma gamma for whitening (1 = none)
     var skinLuma: Float = 0            // running median luma of the face skin (0-255), 0 unknown
     var detectMs = 0.0
@@ -163,12 +165,26 @@ final class FaceAnalyzer {
         let ftb = ImageOps.blur(featEMA, width: wq, height: hq, radius: fsz / 50 / scale)
         let wm = ImageOps.blur(skinEMA, width: wq, height: hq, radius: fsz / 12 / scale)
         var masks = [UInt8](repeating: 0, count: wq * hq * 2)
-        for i in 0..<(wq * hq) {
-            let smooth = fsk[i] * (1 - ftb[i])
-            masks[2 * i] = UInt8(max(0, min(255, smooth * 255 + 0.5)))
-            masks[2 * i + 1] = UInt8(max(0, min(255, wm[i] * 255 + 0.5)))
+        var x0 = wq, y0 = hq, x1 = -1, y1 = -1
+        for y in 0..<hq {
+            for x in 0..<wq {
+                let i = y * wq + x
+                let smooth = UInt8(max(0, min(255, fsk[i] * (1 - ftb[i]) * 255 + 0.5)))
+                let white = UInt8(max(0, min(255, wm[i] * 255 + 0.5)))
+                masks[2 * i] = smooth
+                masks[2 * i + 1] = white
+                if smooth | white != 0 {
+                    x0 = min(x0, x); x1 = max(x1, x)
+                    y0 = min(y0, y); y1 = max(y1, y)
+                }
+            }
         }
         result.masks = masks
+        if x1 >= x0, y1 >= y0 {
+            // one mask pixel of margin each way (the texture is read with interpolation)
+            result.region = SIMD4(Float(max(0, x0 - 1)) / Float(wq), Float(max(0, y0 - 1)) / Float(hq),
+                                  Float(min(wq, x1 + 2)) / Float(wq), Float(min(hq, y1 + 2)) / Float(hq))
+        }
         result.totalMs = (CFAbsoluteTimeGetCurrent() - started) * 1000
         return result
     }

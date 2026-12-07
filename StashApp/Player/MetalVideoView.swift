@@ -2,7 +2,22 @@ import AVFoundation
 import MetalKit
 import SwiftUI
 
-/// Pulls decoded frames from the player (`AVPlayerItemVideoOutput`) and draws them with Metal.
+/// Apple's player as a frame source.
+final class PlayerItemFrames: FrameSource {
+    let output: AVPlayerItemVideoOutput
+
+    init(output: AVPlayerItemVideoOutput) {
+        self.output = output
+    }
+
+    func nextFrame() -> CVPixelBuffer? {
+        let time = output.itemTime(forHostTime: CACurrentMediaTime())
+        guard output.hasNewPixelBuffer(forItemTime: time) else { return nil }
+        return output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil)
+    }
+}
+
+/// Pulls decoded frames from the current source (Apple's player or the app's engine) and draws them with Metal.
 /// Each frame arrives as a GPU texture without a copy (`CVMetalTextureCache`). With the beauty
 /// filter on, the frame goes through the passes in Shaders.metal on its way to the screen.
 @MainActor
@@ -14,13 +29,16 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     private let blur: MTLRenderPipelineState?
     private let coeff: MTLRenderPipelineState?
     private let finish: MTLRenderPipelineState?
-    private let output: AVPlayerItemVideoOutput
+    private let source: () -> FrameSource?
     private let beauty: BeautyEngine?
     private let onFrame: () -> Void
     private var cache: CVMetalTextureCache?
     private var frame: CVMetalTexture?      // keeps the pixel buffer alive while its texture is shown
     private var texture: MTLTexture?
     private var work: [MTLTexture] = []     // four half-size float textures: pair A (0, 1), pair B (2, 3)
+    // what the last drawn picture was made from, to skip drawing the same thing again
+    private var drawnVersion = -1
+    private var drawnSize = CGSize.zero
 
     private struct BlurParams {
         var step: SIMD2<Float>
@@ -35,7 +53,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         var rosy: Float
     }
 
-    init?(output: AVPlayerItemVideoOutput, beauty: BeautyEngine?, onFrame: @escaping () -> Void) {
+    init?(source: @escaping () -> FrameSource?, beauty: BeautyEngine?, onFrame: @escaping () -> Void) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary() else { return nil }
@@ -55,7 +73,7 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
         self.blur = pipeline("beauty_blur", pair)
         self.coeff = pipeline("beauty_coeff", pair)
         self.finish = pipeline("beauty_final", [.bgra8Unorm])
-        self.output = output
+        self.source = source
         self.beauty = beauty
         self.onFrame = onFrame
         super.init()
@@ -65,10 +83,8 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        let time = output.itemTime(forHostTime: CACurrentMediaTime())
-        if output.hasNewPixelBuffer(forItemTime: time),
-           let buffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: nil),
-           let cache {
+        var fresh = false
+        if let buffer = source()?.nextFrame(), let cache {
             var made: CVMetalTexture?
             CVMetalTextureCacheCreateTextureFromImage(
                 kCFAllocatorDefault, cache, buffer, nil, .bgra8Unorm,
@@ -78,15 +94,23 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
                 texture = fresh
                 onFrame()
             }
+            fresh = true
             beauty?.submit(buffer, device: device)
         }
+
+        // The display refreshes more often than most videos have frames: with no new frame, no
+        // new masks and the same size, what is on screen is already right.
+        let version = beauty?.version ?? 0
+        if !fresh, version == drawnVersion, view.drawableSize == drawnSize { return }
+        drawnVersion = version
+        drawnSize = view.drawableSize
 
         guard let pass = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
               let commands = queue.makeCommandBuffer() else { return }
 
         var filtered = false
-        if let texture, let beauty, beauty.enabled, let masks = beauty.maskTexture,
+        if let texture, let beauty, beauty.enabled, let masks = beauty.maskTexture, let region = beauty.region,
            let prep, let blur, let coeff, let finish, prepareWork(for: texture) {
             // radius as in live.py: face height / 28 at full size; the guided filter works at half size
             let faceHeight = beauty.faceHeight > 0 ? beauty.faceHeight : Float(texture.height) * 0.25
@@ -95,14 +119,23 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
             let down = BlurParams(step: SIMD2(0, 1 / Float(work[0].height)), radius: radius)
             var eps: Float = 0.008
 
-            offscreen(commands, pipeline: prep, from: [texture], to: [work[0], work[1]])
-            offscreen(commands, pipeline: blur, from: [work[0], work[1]], to: [work[2], work[3]], blur: across)
-            offscreen(commands, pipeline: blur, from: [work[2], work[3]], to: [work[0], work[1]], blur: down)
-            offscreen(commands, pipeline: coeff, from: [work[0], work[1]], to: [work[2], work[3]]) { encoder in
+            // Only the faces' rectangle goes through the smoothing passes, widened by what the two
+            // rounds of blurring read beyond it.
+            let w = work[0].width, h = work[0].height
+            let pad = 2 * Int(radius) + 6
+            let x0 = max(0, Int(region.x * Float(w)) - pad), y0 = max(0, Int(region.y * Float(h)) - pad)
+            let x1 = min(w, Int((region.z * Float(w)).rounded(.up)) + pad)
+            let y1 = min(h, Int((region.w * Float(h)).rounded(.up)) + pad)
+            let area = MTLScissorRect(x: x0, y: y0, width: max(1, x1 - x0), height: max(1, y1 - y0))
+
+            offscreen(commands, pipeline: prep, from: [texture], to: [work[0], work[1]], area: area)
+            offscreen(commands, pipeline: blur, from: [work[0], work[1]], to: [work[2], work[3]], area: area, blur: across)
+            offscreen(commands, pipeline: blur, from: [work[2], work[3]], to: [work[0], work[1]], area: area, blur: down)
+            offscreen(commands, pipeline: coeff, from: [work[0], work[1]], to: [work[2], work[3]], area: area) { encoder in
                 encoder.setFragmentBytes(&eps, length: MemoryLayout<Float>.stride, index: 0)
             }
-            offscreen(commands, pipeline: blur, from: [work[2], work[3]], to: [work[0], work[1]], blur: across)
-            offscreen(commands, pipeline: blur, from: [work[0], work[1]], to: [work[2], work[3]], blur: down)
+            offscreen(commands, pipeline: blur, from: [work[2], work[3]], to: [work[0], work[1]], area: area, blur: across)
+            offscreen(commands, pipeline: blur, from: [work[0], work[1]], to: [work[2], work[3]], area: area, blur: down)
 
             if let encoder = commands.makeRenderCommandEncoder(descriptor: pass) {
                 var scale = letterbox(texture, in: view)
@@ -156,17 +189,18 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
     }
 
     private func offscreen(_ commands: MTLCommandBuffer, pipeline: MTLRenderPipelineState,
-                           from sources: [MTLTexture], to targets: [MTLTexture],
+                           from sources: [MTLTexture], to targets: [MTLTexture], area: MTLScissorRect,
                            blur: BlurParams? = nil, configure: ((MTLRenderCommandEncoder) -> Void)? = nil) {
         let pass = MTLRenderPassDescriptor()
         for (i, target) in targets.enumerated() {
             pass.colorAttachments[i].texture = target
-            pass.colorAttachments[i].loadAction = .dontCare
+            pass.colorAttachments[i].loadAction = .dontCare   // outside `area` nothing is read later
             pass.colorAttachments[i].storeAction = .store
         }
         guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
         var whole = SIMD2<Float>(1, 1)
         encoder.setRenderPipelineState(pipeline)
+        encoder.setScissorRect(area)
         encoder.setVertexBytes(&whole, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         for (i, source) in sources.enumerated() { encoder.setFragmentTexture(source, index: i) }
         if var blur {
@@ -179,11 +213,11 @@ final class VideoRenderer: NSObject, MTKViewDelegate {
 }
 
 struct MetalVideoView: UIViewRepresentable {
-    let output: AVPlayerItemVideoOutput
+    let source: () -> FrameSource?
     let beauty: BeautyEngine?
     let onFrame: () -> Void
 
-    func makeCoordinator() -> VideoRenderer? { VideoRenderer(output: output, beauty: beauty, onFrame: onFrame) }
+    func makeCoordinator() -> VideoRenderer? { VideoRenderer(source: source, beauty: beauty, onFrame: onFrame) }
 
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: context.coordinator?.device)
