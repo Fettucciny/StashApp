@@ -67,6 +67,7 @@ struct ConnectView: View {
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var version: String?
+    @AppStorage(AppTheme.key) private var appTheme = 0
 
     var body: some View {
         Form {
@@ -74,6 +75,14 @@ struct SettingsView: View {
                 LabeledContent("Address", value: model.address)
                 LabeledContent("Stash version", value: version ?? "…")
                 Button("Disconnect", role: .destructive) { model.disconnect() }
+            }
+            Section("Theme") {
+                Picker("Theme", selection: $appTheme) {
+                    Text("System").tag(0)
+                    Text("Dark").tag(1)
+                    Text("Light").tag(2)
+                }
+                .pickerStyle(.segmented)
             }
             Section {
                 Toggle("Metal video renderer", isOn: Binding(get: { model.useMetal }, set: { model.setMetal($0) }))

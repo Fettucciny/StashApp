@@ -25,7 +25,7 @@ struct ItemsGrid: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: portrait ? 110 : 150), spacing: 12)], spacing: 16) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: portrait ? 110 : 150), spacing: 10)], spacing: 10) {
                 ForEach(items) { item in
                     NavigationLink(value: SceneQuery(item, kind: kind)) {
                         card(item)
@@ -36,7 +36,8 @@ struct ItemsGrid: View {
                     }
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
 
             if let problem {
                 ContentUnavailableView("Couldn't load \(kind.rawValue)", systemImage: "wifi.exclamationmark", description: Text(problem))
@@ -46,6 +47,7 @@ struct ItemsGrid: View {
                 ContentUnavailableView("Nothing here", systemImage: kind.symbol)
             }
         }
+        .background(CardDesign.listBackground.ignoresSafeArea())
         .navigationTitle(kind.title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Search \(kind.rawValue)")
@@ -70,20 +72,22 @@ struct ItemsGrid: View {
     }
 
     private func card(_ item: Item) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        CardDesign.cardChrome(VStack(alignment: .leading, spacing: 6) {
             Color.gray.opacity(0.12)
                 .aspectRatio(portrait ? 2.0 / 3.0 : 16.0 / 9.0, contentMode: .fit)
                 .overlay { Thumb(url: model.server?.media(item.imagePath), fit: !portrait) }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(CardDesign.cover)
             Text(item.name)
-                .font(.subheadline.weight(.medium))
+                .font(.callout)
+                .fontWeight(.semibold)
                 .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if let scenes = item.sceneCount {
                 Text(scenes == 1 ? "1 scene" : "\(scenes) scenes")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
-        }
+        })
     }
 
     private func reload() async {

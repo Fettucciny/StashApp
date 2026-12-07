@@ -24,7 +24,7 @@ struct SceneDetailView: View {
                                 .symbolRenderingMode(.palette)
                                 .foregroundStyle(.white, .black.opacity(0.45))
                         }
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: CardDesign.cardCorner, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: 900)
@@ -63,6 +63,7 @@ struct SceneDetailView: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background(CardDesign.listBackground.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .fullScreenCover(isPresented: $playing, onDismiss: { Task { await refresh() } }) {
             PlayerView(scene: scene)
@@ -115,7 +116,8 @@ struct SceneDetailView: View {
                             Text(item.name)
                                 .font(.subheadline)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Color.gray.opacity(0.22), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                                .background(Color.accentColor.opacity(0.14), in: Capsule())
                         }
                         .buttonStyle(.plain)
                     }

@@ -82,9 +82,9 @@ enum ItemKind: String, CaseIterable, Hashable {
     var title: String { rawValue.capitalized }
     var symbol: String {
         switch self {
-        case .performers: return "person.2"
-        case .studios: return "film.stack"
-        case .tags: return "tag"
+        case .performers: return "person.2.fill"
+        case .studios: return "film.stack.fill"
+        case .tags: return "tag.fill"
         }
     }
     var finder: String {

@@ -28,11 +28,11 @@ struct SceneCard: View {
     let scene: StashScene
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        CardDesign.cardChrome(VStack(alignment: .leading, spacing: 6) {
             Color.clear
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay { Thumb(url: model.server?.media(scene.paths.screenshot)) }
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(CardDesign.cover)
                 .overlay(alignment: .bottomTrailing) {
                     if scene.duration > 0 {
                         Text(Fmt.time(scene.duration))
@@ -53,14 +53,21 @@ struct SceneCard: View {
                     }
                 }
             Text(scene.displayTitle)
-                .font(.subheadline.weight(.medium))
+                .font(.callout)
+                .fontWeight(.semibold)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
-            Text([scene.date, scene.studio?.name, scene.resolution].compactMap { $0 }.joined(separator: " · "))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 6) {
+                if let resolution = scene.resolution {
+                    TintedBadge(text: resolution, color: .accentColor)
+                }
+                Text([scene.date, scene.studio?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        })
     }
 }
 
@@ -81,7 +88,7 @@ struct ScenesGrid: View {
 
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 12)], spacing: 16) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 10)], spacing: 10) {
                 ForEach(scenes) { scene in
                     NavigationLink(value: scene) {
                         SceneCard(scene: scene)
@@ -92,7 +99,8 @@ struct ScenesGrid: View {
                     }
                 }
             }
-            .padding(.horizontal)
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
 
             if let problem {
                 ContentUnavailableView("Couldn't load scenes", systemImage: "wifi.exclamationmark", description: Text(problem))
@@ -102,6 +110,7 @@ struct ScenesGrid: View {
                 ContentUnavailableView("No scenes", systemImage: "film")
             }
         }
+        .background(CardDesign.listBackground.ignoresSafeArea())
         .navigationTitle(query.title)
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $search, prompt: "Search scenes")

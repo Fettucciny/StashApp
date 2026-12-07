@@ -141,30 +141,82 @@ def icon_e():
     return img
 
 
+def mix(c1, c2, t):
+    a, b = hexc(c1), hexc(c2)
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def icon_f(c1, c2):
+    """CortEX's sibling: the same flat diagonal gradient and white sheet (same size, corners and
+    spine ticks), in another colour, with a play mark and a progress bar where CortEX has text lines."""
+    img = gradient(c1, c2, 45)
+    d = ImageDraw.Draw(img)
+    white = (255, 255, 255, 255)
+    x0, x1, y0, y1 = S * 0.2754, S * 0.7236, S * 0.251, S * 0.749
+    d.rounded_rectangle([x0, y0, x1, y1], S * 0.0235, fill=white)
+    tick = S * 0.0195
+    d.rectangle([S * 0.5 - tick, S * 0.2305, S * 0.5 + tick, S * 0.7686], fill=white)
+    mid = mix(c1, c2, 0.5)
+    strong = mid + (255,)
+    light = tuple(int(v + (255 - v) * 0.5) for v in mid) + (255,)
+    play(d, S * 0.5, S * 0.455, S * 0.2, strong, round_=0.13)
+    bar_y, bar_h = S * 0.652, S * 0.0125
+    bx0, bx1 = x0 + S * 0.05, x1 - S * 0.05
+    d.rounded_rectangle([bx0, bar_y - bar_h, bx1, bar_y + bar_h], bar_h, fill=light)
+    knob = bx0 + (bx1 - bx0) * 0.42
+    d.rounded_rectangle([bx0, bar_y - bar_h, knob, bar_y + bar_h], bar_h, fill=strong)
+    kr = S * 0.026
+    d.ellipse([knob - kr, bar_y - kr, knob + kr, bar_y + kr], fill=strong)
+    return img
+
+
+SIBLINGS = {   # name: gradient from the top left to the bottom right (CortEX is #7832C7 -> #E54F96)
+    "F1": ("#1F4FD8", "#22C3C9"),   # blue to cyan
+    "F2": ("#0E8F7A", "#8BD44A"),   # teal to lime
+    "F3": ("#E2452F", "#F7B23B"),   # red to amber
+    "F4": ("#2B2F8F", "#4FA3F7"),   # indigo to sky
+}
+
+# CortEX's own icon, shown next to the siblings for comparison (skipped when that project isn't there)
+CORTEX_ICON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "CortEX", "EhViewer",
+                           "Assets.xcassets", "AppIcon.appiconset", "icon_1024.png")
+
+
+def sheet_of(icons, path):
+    """Preview sheet: each icon with iOS-like rounded corners, large and at home-screen size."""
+    cell, pad = 360, 40
+    bg = (28, 28, 30)
+    sheet = Image.new("RGB", (pad + len(icons) * (cell + pad), cell + 220), bg)
+    for n, (name, icon) in enumerate(icons.items()):
+        for size, y in ((cell, pad), (120, cell + pad + 30)):
+            big = icon.resize((size * 2, size * 2), Image.LANCZOS)
+            mask = Image.new("L", big.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, size * 2 - 1, size * 2 - 1], int(size * 2 * 0.225), fill=255)
+            tile = Image.new("RGB", big.size, bg)
+            tile.paste(big, (0, 0), mask)
+            tile = tile.resize((size, size), Image.LANCZOS)
+            sheet.paste(tile, (pad + n * (cell + pad) + (cell - size) // 2, y))
+        ImageDraw.Draw(sheet).text((pad + n * (cell + pad) + 6, pad + 6), name, fill=(255, 255, 255))
+    sheet.save(path)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     drafts = {"A": icon_a, "B": icon_b, "C": icon_c, "D": icon_d, "E": icon_e}
+    for name, colours in SIBLINGS.items():
+        drafts[name] = lambda colours=colours: icon_f(*colours)
     small = {}
     for name, make in drafts.items():
         icon = make().convert("RGB").resize((1024, 1024), Image.LANCZOS)
         icon.save(os.path.join(OUT, f"icon-{name}.png"))
         small[name] = icon
-
-    # preview sheet: each draft with iOS-like rounded corners, at home-screen size too
-    cell, pad = 360, 40
-    sheet = Image.new("RGB", (pad + len(small) * (cell + pad), cell + 220), (28, 28, 30))
-    for n, (name, icon) in enumerate(small.items()):
-        for size, y in ((cell, pad), (120, cell + pad + 30)):
-            big = icon.resize((size * 2, size * 2), Image.LANCZOS)
-            mask = Image.new("L", big.size, 0)
-            ImageDraw.Draw(mask).rounded_rectangle([0, 0, size * 2 - 1, size * 2 - 1], int(size * 2 * 0.225), fill=255)
-            tile = Image.new("RGB", big.size, (28, 28, 30))
-            tile.paste(big, (0, 0), mask)
-            tile = tile.resize((size, size), Image.LANCZOS)
-            sheet.paste(tile, (pad + n * (cell + pad) + (cell - size) // 2, y))
-        ImageDraw.Draw(sheet).text((pad + n * (cell + pad) + 6, pad + 6), name, fill=(255, 255, 255))
-    sheet.save(os.path.join(OUT, "preview.png"))
-    print("wrote", ", ".join(f"icon-{n}.png" for n in small), "and preview.png to", OUT)
+    sheet_of({k: v for k, v in small.items() if len(k) == 1}, os.path.join(OUT, "preview.png"))
+    family = {}
+    if os.path.exists(CORTEX_ICON):
+        family["CortEX"] = Image.open(CORTEX_ICON).convert("RGB").resize((1024, 1024), Image.LANCZOS)
+    family.update({k: v for k, v in small.items() if k in SIBLINGS})
+    sheet_of(family, os.path.join(OUT, "preview-cortex-style.png"))
+    print("wrote", ", ".join(f"icon-{n}.png" for n in small), "and the preview sheets to", OUT)
 
 
 if __name__ == "__main__":

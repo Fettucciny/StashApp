@@ -8,22 +8,27 @@ struct StashAppMain: App {
         WindowGroup {
             RootView()
                 .environment(model)
-                .preferredColorScheme(.dark)
         }
     }
 }
 
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(AppTheme.key) private var appTheme = 0
 
     var body: some View {
+        content.preferredColorScheme(AppTheme.scheme(appTheme))
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if model.connected {
             TabView {
                 NavigationStack {
                     ScenesGrid(query: SceneQuery())
                         .stashDestinations()
                 }
-                .tabItem { Label("Scenes", systemImage: "play.rectangle") }
+                .tabItem { Label("Scenes", systemImage: "play.rectangle.fill") }
 
                 ForEach(ItemKind.allCases, id: \.self) { kind in
                     NavigationStack {
@@ -34,7 +39,7 @@ struct RootView: View {
                 }
 
                 NavigationStack { SettingsView() }
-                    .tabItem { Label("Settings", systemImage: "gearshape") }
+                    .tabItem { Label("Settings", systemImage: "gearshape.fill") }
             }
         } else {
             NavigationStack { ConnectView() }
