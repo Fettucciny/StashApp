@@ -87,3 +87,20 @@ fragment float4 hdr_to_sdr(EngineVertex in [[stage_in]],
     out = pow(clamp(out, 0.0, 1.0), float3(1.0 / 2.2));
     return float4(out, 1);
 }
+
+// The plain picture, letterboxed: what a project needs to show frames when it has no passes of
+// its own (used by the kit's EngineVideoView; see StashApp/Engine/README.md).
+
+vertex EngineVertex engine_fit_vertex(uint vid [[vertex_id]], constant float2 &scale [[buffer(0)]]) {
+    const float2 corners[4] = { float2(-1, -1), float2(1, -1), float2(-1, 1), float2(1, 1) };
+    float2 p = corners[vid];
+    EngineVertex out;
+    out.position = float4(p * scale, 0, 1);
+    out.uv = float2((p.x + 1) * 0.5, (1 - p.y) * 0.5);
+    return out;
+}
+
+fragment float4 engine_frame(EngineVertex in [[stage_in]], texture2d<float> frame [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    return float4(frame.sample(s, in.uv).rgb, 1);
+}

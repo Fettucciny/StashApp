@@ -10,6 +10,7 @@ on:
       - "StashApp/Engine/**"
       - "tools/engine_test/**"
       - "tools/hdr_test/**"
+      - "tools/kit/**"
       - ".github/workflows/engine-test.yml"
   workflow_dispatch:
 
@@ -58,6 +59,8 @@ jobs:
           xcrun -sdk macosx metal -c StashApp/Engine/EngineShaders.metal -o engine.air
           xcrun -sdk macosx metallib engine.air -o engine.metallib
           swiftc -O StashApp/Engine/HDRConverter.swift tools/hdr_test/main.swift -o hdr_test
+          # the kit's minimal view, checked against the engine for iOS
+          swiftc -typecheck -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0             -import-objc-header StashApp/Engine/StashApp-Bridging-Header.h             StashApp/Engine/*.swift tools/kit/EngineVideoView.swift
 
       - name: Run
         run: |

@@ -18,6 +18,7 @@ targets:
       - path: StashApp
         excludes:
           - Support/Info.plist
+          - Engine/README.md
     info:
       path: StashApp/Support/Info.plist      # written by XcodeGen from the properties below
       properties:

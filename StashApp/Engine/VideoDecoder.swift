@@ -61,11 +61,12 @@ final class VideoDecoder {
             imageBufferAttributes: buffers as CFDictionary, outputCallback: nil, decompressionSessionOut: &made)
         guard status == noErr, let made else { return false }
         session = made
-        var value: CFTypeRef?
-        if VTSessionCopyProperty(made, key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
-                                 allocator: kCFAllocatorDefault, valueOut: &value) == noErr {
-            hardware = (value as? Bool) ?? false
+        var value: CFBoolean?
+        let status2 = withUnsafeMutablePointer(to: &value) { out in
+            VTSessionCopyProperty(made, key: kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+                                  allocator: kCFAllocatorDefault, valueOut: UnsafeMutableRawPointer(out))
         }
+        hardware = status2 == noErr && value.map { CFBooleanGetValue($0) } == true
         return true
     }
 
