@@ -62,3 +62,34 @@ jobs:
           name: StashApp-1.0.${{ github.run_number }}-unsigned
           path: StashApp-unsigned.ipa
           if-no-files-found: error
+
+      # Push to main: the IPA, icon and a SideStore/AltStore source.json are force-pushed to the
+      # public repo Fettucciny/StashApp-builds (deploy key secret BUILDS_DEPLOY_KEY), so SideStore
+      # offers the update on the phone. Only the latest build is kept.
+      - name: Publish to SideStore source (main only)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          DEPLOY_KEY: ${{ secrets.BUILDS_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/StashApp.app
+          VERSION=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Info.plist")
+          BASE="https://raw.githubusercontent.com/Fettucciny/StashApp-builds/main"
+          NOTES=$(git log -1 --pretty=%s | cut -c1-200)
+          mkdir -p pub
+          cp StashApp-unsigned.ipa "pub/StashApp-$VERSION.ipa"
+          cp design/icon.png pub/icon.png
+          python3 .github/scripts/make_sidestore_source.py "$APP" "pub/StashApp-$VERSION.ipa" "$BASE" pub "$NOTES"
+          printf '# StashApp builds\n\nUnsigned builds of StashApp, for SideStore / AltStore.\n\nAdd this source in SideStore (Sources, then +):\n\n    %s/source.json\n\nLatest: **%s**: %s\n' "$BASE" "$VERSION" "$NOTES" > pub/README.md
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/builds_key
+          chmod 600 ~/.ssh/builds_key
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/builds_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+          cd pub
+          git init -q -b main
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "StashApp $VERSION"
+          git push -q -f git@github.com:Fettucciny/StashApp-builds.git main
+          echo "Published StashApp $VERSION to $BASE/source.json"
