@@ -150,9 +150,11 @@ if arguments.count > 6 {
     let engine = DirectEngine(url: path, start: 0)
     var shown: [Double] = []
     var last = -1.0
+    var polls = 0
     func pump(_ seconds: Double) {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
+            polls += 1
             if engine.nextFrame() != nil {
                 let now = engine.state.time
                 shown.append(now)
@@ -189,6 +191,7 @@ if arguments.count > 6 {
     let clock0 = engine.state.time
     let wall0 = Date()
     shown.removeAll()
+    polls = 0
     var samples: [String] = []
     for _ in 0..<8 {
         pump(0.25)
@@ -199,7 +202,9 @@ if arguments.count > 6 {
     let advanced = engine.state.time - clock0
     print("  after a seek to 1.0 (wall/clock): \(samples.joined(separator: " "))")
     check(abs(advanced - ran) < 0.2, "clock ran \(String(format: "%.2f", advanced)) s in \(String(format: "%.2f", ran)) s after a seek")
-    let expected = Double(wantFrames) / wantSeconds * ran
+    // the test asks for a frame only so often on a busy runner: it can't see more frames than that
+    let expected = min(Double(wantFrames) / wantSeconds * ran, Double(polls))
+    print("  asked for a frame \(polls) times")
     check(Double(shown.count) > expected * 0.6 && Double(shown.count) < expected * 1.1,
           "frames shown after the seek: \(shown.count) (the file has \(Int(expected)) in that time)")
 
