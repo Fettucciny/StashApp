@@ -44,6 +44,11 @@ jobs:
           ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a dca -strict -2 -ar 48000 -ac 2 t/h264_dts.mkv
           ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a flac t/h264_flac.mkv
           ffmpeg -v error $SRC -t 6 -c:v libx264 -c:a libopus t/h264_opus.mkv
+          # the shapes most of a real library has: 1080p60 10-bit HEVC in Matroska, and HEVC in MP4 marked hev1
+          BIG="-f lavfi -i testsrc2=size=2048x1080:rate=60 -f lavfi -i sine=frequency=440:sample_rate=44100"
+          ffmpeg -v error $BIG -t 6 -c:v libx265 -preset ultrafast -pix_fmt yuv420p10le -x265-params "log-level=error:keyint=120" -color_primaries bt709 -color_trc bt709 -colorspace bt709 -c:a aac t/hevc10_1080p60.mkv
+          HD="-f lavfi -i testsrc2=size=1920x1080:rate=30 -f lavfi -i sine=frequency=440:sample_rate=44100"
+          ffmpeg -v error $HD -t 6 -c:v libx265 -preset ultrafast -x265-params "log-level=error:keyint=60" -tag:v hev1 -c:a aac t/hev1_1080p.mp4
           ls -la t
 
       - name: Build the test
@@ -74,4 +79,6 @@ jobs:
           ./engine_test t/h264_dts.mkv 180 6 0 0 || status=1
           ./engine_test t/h264_flac.mkv 180 6 0 0 || status=1
           ./engine_test t/h264_opus.mkv 180 6 0 0 || status=1
+          ./engine_test t/hevc10_1080p60.mkv 360 6 0 0 play || status=1
+          ./engine_test t/hev1_1080p.mp4 180 6 0 0 play || status=1
           exit $status

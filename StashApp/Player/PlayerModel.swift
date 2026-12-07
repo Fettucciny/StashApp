@@ -70,6 +70,8 @@ final class PlayerModel {
     @ObservationIgnored private var captionCues: [SubtitleCue] = []
     @ObservationIgnored private var captionLoad: Task<Void, Never>?
     @ObservationIgnored private var embeddedTracks = 0
+    @ObservationIgnored private var check: Task<Void, Never>?
+    @ObservationIgnored private var blind = 0.0           // seconds played with no picture drawn
 
     private static let tick = 0.1
     private static let subtitlesKey = "player.subtitles"
@@ -103,12 +105,15 @@ final class PlayerModel {
 
     /// In order of preference:
     /// - "Original": the file as it is through Apple's player (MP4/MOV with H.264 or HEVC);
+    ///   Stash calls a Matroska file "video/mp4" too, so the file's own format decides;
     /// - "Direct": the file as it is through the app's engine (any container, H.264 or HEVC),
     ///   so Matroska files play without the server transcoding them;
     /// - Stash's HLS transcodes, for everything else and as the fallback.
     static func streams(for scene: StashScene, server: Server, direct: Bool) -> [StreamOption] {
         let codec = (scene.files.first?.videoCodec ?? "").lowercased()
         let playableCodec = ["h264", "hevc", "h265"].contains(codec)
+        let format = (scene.files.first?.format ?? "").lowercased()
+        let appleFile = format.isEmpty || ["mp4", "mov", "m4v", "quicktime"].contains { format.contains($0) }
         var original: [StreamOption] = []
         var engine: [StreamOption] = []
         var hls: [StreamOption] = []
@@ -118,7 +123,7 @@ final class PlayerModel {
             if mime == "application/vnd.apple.mpegurl" {
                 hls.append(StreamOption(id: stream.url, label: stream.label ?? "HLS", url: url))
             } else if url.path.hasSuffix("/stream"), playableCodec {
-                if ["video/mp4", "video/quicktime", "video/x-m4v"].contains(mime) {
+                if appleFile, ["video/mp4", "video/quicktime", "video/x-m4v"].contains(mime) {
                     original.append(StreamOption(id: stream.url, label: "Original", url: url))
                 }
                 if direct, engine.isEmpty {
@@ -196,6 +201,9 @@ final class PlayerModel {
         engine = nil
         refreshSubtitleOptions([])
         ready = nil
+        check?.cancel()
+        check = nil
+        blind = 0
         if let old = player.currentItem, old.outputs.contains(output) { old.remove(output) }
         metalFrames = false
         renderNote = ""
@@ -229,10 +237,59 @@ final class PlayerModel {
             }
         }
         player.replaceCurrentItem(with: item)
+        if option.label == "Original" { checkPicture(of: item, option: option) }
         if start > 0 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
         player.play()
+    }
+
+    /// Apple's player plays some files with sound and no picture, without reporting a failure:
+    /// HEVC in an MP4 marked "hev1" is the common one. Looks at the file's video track and moves
+    /// to the next stream when the phone's player won't show it.
+    private func checkPicture(of item: AVPlayerItem, option: StreamOption) {
+        let asset = item.asset
+        check = Task { [weak self] in
+            guard let tracks = try? await asset.loadTracks(withMediaType: .video) else { return }
+            var reason: String?
+            if tracks.isEmpty {
+                reason = "Apple's player found no video in this file"
+            }
+            for track in tracks {
+                let formats = (try? await track.load(.formatDescriptions)) ?? []
+                let decodable = (try? await track.load(.isDecodable)) ?? true
+                let playable = (try? await track.load(.isPlayable)) ?? true
+                let kinds = formats.map { PlayerModel.fourLetters($0.mediaSubType.rawValue) }
+                if kinds.contains("hev1") || kinds.contains("dvhe") || !decodable || !playable {
+                    reason = "Apple's player doesn't show this file's video (\(kinds.joined(separator: ", ")))"
+                }
+            }
+            guard let self, let reason, !Task.isCancelled, self.current == option, !self.closed else { return }
+            if self.fallBack() { self.engineNote = "Original: " + reason }
+        }
+    }
+
+    private static func fourLetters(_ code: UInt32) -> String {
+        let letters = [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }
+        return letters.allSatisfy { $0 >= 32 && $0 < 127 } ? String(decoding: letters, as: UTF8.self) : "\(code)"
+    }
+
+    /// Called every tick: counts the time a stream plays with nothing drawn by the Metal renderer.
+    /// The original file with no picture after a few seconds goes to the next stream (the app's
+    /// engine, then Stash's transcodes); so does the engine when its frames can't be drawn.
+    private func watchPicture() {
+        guard let current, playing, !metalFrames, frameSource != nil else {
+            if metalFrames { blind = 0 }
+            return
+        }
+        blind += PlayerModel.tick
+        let limit = current.engine ? 4.0 : 3.0
+        guard blind >= limit, current.engine || current.label == "Original",
+              options.contains(where: { $0.engine }) else { return }
+        let why = current.engine
+            ? "Direct: frames were decoded but none could be drawn" + (renderNote.isEmpty ? "" : " (\(renderNote))")
+            : "Original: sound but no picture from Apple's player"
+        if fallBack() { engineNote = why }
     }
 
     func switchTo(_ option: StreamOption) {
@@ -322,6 +379,7 @@ final class PlayerModel {
             }
         }
         if showing != subtitleText { subtitleText = showing }
+        watchPicture()
         if playing {
             played += PlayerModel.tick
             sinceSave += PlayerModel.tick
@@ -355,6 +413,7 @@ final class PlayerModel {
         timer?.invalidate()
         timer = nil
         ready = nil
+        check?.cancel()
         captionLoad?.cancel()
         if let item = player.currentItem, item.outputs.contains(output) { item.remove(output) }
         player.replaceCurrentItem(with: nil)
