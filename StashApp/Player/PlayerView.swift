@@ -19,7 +19,7 @@ struct PlayerView: View {
             if let model {
                 Group {
                     if app.useMetal {
-                        MetalVideoView(output: model.output)
+                        MetalVideoView(output: model.output, beauty: model.beauty)
                     } else {
                         LayerVideoView(player: model.player)
                     }
@@ -65,6 +65,17 @@ struct PlayerView: View {
                 }
                 Text(scene.displayTitle).font(.subheadline).lineLimit(1)
                 Spacer()
+                if app.useMetal {
+                    Button {
+                        model.beauty.setEnabled(!model.beauty.enabled)
+                    } label: {
+                        Text("美颜")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .foregroundStyle(model.beauty.enabled ? Color.black : Color.white)
+                            .background(model.beauty.enabled ? Color.white : Color.white.opacity(0.2), in: Capsule())
+                    }
+                }
                 if model.options.count > 1 {
                     Menu {
                         ForEach(model.options) { option in
@@ -88,6 +99,16 @@ struct PlayerView: View {
             }
             .padding()
             .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
+
+            if !model.beauty.status.isEmpty {
+                Text(model.beauty.status)
+                    .font(.caption2.monospacedDigit())
+                    .multilineTextAlignment(.leading)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+            }
 
             Spacer()
 

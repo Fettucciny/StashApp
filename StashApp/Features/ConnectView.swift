@@ -68,6 +68,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var version: String?
     @AppStorage(AppTheme.key) private var appTheme = 0
+    private var models: ModelStore { ModelStore.shared }
 
     var body: some View {
         Form {
@@ -90,6 +91,24 @@ struct SettingsView: View {
                 Text("Player")
             } footer: {
                 Text("Draws each video frame through the app's own Metal pipeline, which the on-phone beauty filter will use. Turn off to compare with Apple's standard video layer.")
+            }
+            Section {
+                switch models.state {
+                case .ready:
+                    LabeledContent("Face models", value: "Downloaded")
+                    Button("Remove the models", role: .destructive) { models.remove() }
+                case .downloading(let what):
+                    LabeledContent("Downloading", value: what)
+                case .missing:
+                    Button("Download the face models (111 MB)") { Task { await models.download() } }
+                case .failed(let why):
+                    Text(why).foregroundStyle(.red)
+                    Button("Try again") { Task { await models.download() } }
+                }
+            } header: {
+                Text("Beauty filter (美颜)")
+            } footer: {
+                Text("Runs on this device. Stage 1: face smoothing and whitening. The 美颜 button is in the player, with the Metal renderer on. The models come from their public hosts (InsightFace SCRFD via Hugging Face, face-parsing via GitHub) and are checked against known checksums.")
             }
             Section("About") {
                 LabeledContent("App version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")

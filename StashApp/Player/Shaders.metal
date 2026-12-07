@@ -1,9 +1,12 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Draws the current video frame, letterboxed. This is where the beauty filter's passes will go:
-// the frame is already a GPU texture here, so smoothing, whitening, colour and the reshape warp
-// become extra fragment/compute passes between the decoder and the screen.
+// The player's Metal passes. Without the beauty filter: `video_fragment` draws the frame.
+// With it (stage 1: face smoothing and whitening, ported from the PC version's video_test.py):
+//   beauty_prep   frame -> half size: I and I*I
+//   beauty_blur   box filter, across then down (twice: for the means, then for the coefficients)
+//   beauty_coeff  guided-filter coefficients a, b (fast guided filter, He & Sun 2015)
+//   beauty_final  smoothed = a*I + b, mixed in by the face mask; then whitening; drawn letterboxed
 
 struct VideoVertex {
     float4 position [[position]];
@@ -22,4 +25,89 @@ vertex VideoVertex video_vertex(uint vid [[vertex_id]], constant float2 &scale [
 fragment float4 video_fragment(VideoVertex in [[stage_in]], texture2d<float> frame [[texture(0)]]) {
     constexpr sampler s(filter::linear, address::clamp_to_edge);
     return float4(frame.sample(s, in.uv).rgb, 1);
+}
+
+struct Pair {
+    float4 first [[color(0)]];
+    float4 second [[color(1)]];
+};
+
+fragment Pair beauty_prep(VideoVertex in [[stage_in]], texture2d<float> frame [[texture(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float3 c = frame.sample(s, in.uv).rgb;
+    Pair out;
+    out.first = float4(c, 1);
+    out.second = float4(c * c, 1);
+    return out;
+}
+
+struct BlurParams {
+    float2 step;      // one texel along the blur direction
+    int radius;
+    int unused;
+};
+
+fragment Pair beauty_blur(VideoVertex in [[stage_in]],
+                          texture2d<float> first [[texture(0)]],
+                          texture2d<float> second [[texture(1)]],
+                          constant BlurParams &p [[buffer(0)]]) {
+    constexpr sampler s(filter::nearest, address::clamp_to_edge);
+    float4 a = float4(0), b = float4(0);
+    for (int i = -p.radius; i <= p.radius; i++) {
+        float2 uv = in.uv + p.step * float(i);
+        a += first.sample(s, uv);
+        b += second.sample(s, uv);
+    }
+    float n = float(2 * p.radius + 1);
+    Pair out;
+    out.first = a / n;
+    out.second = b / n;
+    return out;
+}
+
+fragment Pair beauty_coeff(VideoVertex in [[stage_in]],
+                           texture2d<float> mean [[texture(0)]],
+                           texture2d<float> meanOfSquares [[texture(1)]],
+                           constant float &eps [[buffer(0)]]) {
+    constexpr sampler s(filter::nearest, address::clamp_to_edge);
+    float3 m = mean.sample(s, in.uv).rgb;
+    float3 v = max(meanOfSquares.sample(s, in.uv).rgb - m * m, float3(0));
+    float3 a = v / (v + eps);
+    Pair out;
+    out.first = float4(a, 1);
+    out.second = float4(m - a * m, 1);
+    return out;
+}
+
+struct FinalParams {
+    float amount;     // smoothing strength (0.55)
+    float keep;       // share of the detail put back (0.35)
+    float gamma;      // luma gamma for whitening, 1 = none
+    float rosy;
+};
+
+fragment float4 beauty_final(VideoVertex in [[stage_in]],
+                             texture2d<float> frame [[texture(0)]],
+                             texture2d<float> coeffA [[texture(1)]],
+                             texture2d<float> coeffB [[texture(2)]],
+                             texture2d<float> masks [[texture(3)]],
+                             constant FinalParams &p [[buffer(0)]]) {
+    constexpr sampler s(filter::linear, address::clamp_to_edge);
+    float3 I = frame.sample(s, in.uv).rgb;
+    float2 mask = masks.sample(s, in.uv).rg;      // r: smooth here, g: whiten here
+
+    float3 smooth = coeffA.sample(s, in.uv).rgb * I + coeffB.sample(s, in.uv).rgb;
+    smooth += p.keep * (I - smooth);
+    float3 out = I + (smooth - I) * (mask.r * p.amount);
+
+    if (p.gamma < 0.999) {
+        // lift the luma by a gamma and scale the colour with it, so the skin keeps its hue
+        float Y = max(dot(out, float3(0.299, 0.587, 0.114)), 1e-4);
+        float ratio = clamp(pow(Y, p.gamma) / Y, 1.0, 1.6);
+        float lift = clamp((1 - p.gamma) * 4, 0.0, 1.0);
+        float3 tint = float3(1 + 0.035 * p.rosy * lift, 1 - 0.01 * p.rosy * lift, 1 - 0.02 * p.rosy * lift);
+        float3 white = out * ratio * tint;
+        out = clamp(out + (white - out) * mask.g, 0.0, 1.0);
+    }
+    return float4(out, 1);
 }

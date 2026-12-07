@@ -20,6 +20,9 @@ final class PlayerModel {
         kCVPixelBufferMetalCompatibilityKey as String: true,
     ])
 
+    /// The on-phone beauty filter for this video.
+    let beauty = BeautyEngine()
+
     var current: StreamOption?
     var time = 0.0
     var duration: Double
@@ -93,6 +96,7 @@ final class PlayerModel {
         player.replaceCurrentItem(with: item)
         current = option
         failure = nil
+        beauty.reset()
         waiting = true
         if start > 0 {
             player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -162,6 +166,7 @@ final class PlayerModel {
     func close() {
         guard !closed else { return }
         closed = true
+        beauty.setEnabled(false)
         player.pause()
         save()
         if let observer { player.removeTimeObserver(observer) }
