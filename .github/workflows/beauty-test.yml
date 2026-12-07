@@ -1,0 +1,26 @@
+name: Beauty test
+
+# Checks the beauty filter's maths (reshape field, limiter, face tracker) on a Mac against
+# numbers from the PC version's Python.
+
+on:
+  push:
+    branches: [main, beauty]
+    paths:
+      - "StashApp/Beauty/Reshape.swift"
+      - "StashApp/Beauty/BodyMask.swift"
+      - "StashApp/Beauty/RegionMasks.swift"
+      - "tools/beauty_test/**"
+      - ".github/workflows/beauty-test.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: swiftc -O $(ls StashApp/Beauty/Reshape.swift StashApp/Beauty/BodyMask.swift StashApp/Beauty/RegionMasks.swift 2>/dev/null) tools/beauty_test/*.swift -o beauty_test
+      - name: Run
+        run: ./beauty_test tools/beauty_test
