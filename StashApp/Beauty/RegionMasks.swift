@@ -102,7 +102,7 @@ enum RegionMasks {
                     }
                     func stroke(_ points: [CGPoint], _ value: CGFloat, _ width: CGFloat) {
                         ctx.setStrokeColor(gray: value, alpha: 1)
-                        ctx.setLineWidth(width + 1.5)
+                        ctx.setLineWidth(width + (width <= 2 ? 0.5 : 1.2))
                         ctx.beginPath()
                         ctx.addLines(between: points)
                         ctx.strokePath()
