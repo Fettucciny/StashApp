@@ -25,12 +25,26 @@ struct RootView: View {
         content
             // nothing of the library shows before the first unlock (the cover's window can only
             // go up once the app's scene is running)
-            .opacity(PrivacyShield.shared.locked ? 0 : 1)
+            .opacity(PrivacyShield.shared.hidesContent ? 0 : 1)
             .preferredColorScheme(AppTheme.scheme(appTheme))
-            .task { await model.pickAddress() }
-            .onChange(of: phase) { _, now in
-                if now == .active { Task { await model.pickAddress() } }
+            .task {
+                await model.pickAddress()
+                await refreshWall()
             }
+            .onChange(of: phase) { _, now in
+                if now == .active {
+                    Task {
+                        await model.pickAddress()
+                        await refreshWall()
+                    }
+                }
+            }
+    }
+
+    /// New random covers for the next launch's wall (does nothing if done lately).
+    private func refreshWall() async {
+        guard CoverWall.enabled, let server = model.server else { return }
+        await CoverWall.shared.refresh(server: server)
     }
 
     @ViewBuilder

@@ -82,6 +82,7 @@ struct SettingsView: View {
     @AppStorage(AppTheme.key) private var appTheme = 0
     @State private var away = ""
     @AppStorage(PrivacyShield.key) private var requireUnlock = true
+    @AppStorage(CoverWall.key) private var wall = true
     private var models: ModelStore { ModelStore.shared }
     @AppStorage(BeautyEngine.reshapeKey) private var reshape = true
     @AppStorage("player.details") private var details = false
@@ -121,10 +122,11 @@ struct SettingsView: View {
             Section {
                 Toggle("Require Face ID", isOn: $requireUnlock)
                     .onChange(of: requireUnlock) { _, _ in PrivacyShield.shared.settingChanged() }
+                Toggle("Wall of covers", isOn: $wall)
             } header: {
                 Text("Privacy")
             } footer: {
-                Text("Asks for Face ID (or the device passcode) when the app opens and when it comes back from the background. The app is always blurred in the app switcher.")
+                Text("Asks for Face ID (or the device passcode) when the app opens and when it comes back from the background. The app is always blurred in the app switcher. The wall of covers shows random scene covers behind the unlock (or for a moment when the app opens, with Face ID off); tap it to skip. It is kept on the phone and a few covers change every few hours.")
             }
             Section {
                 Toggle("Metal video renderer", isOn: Binding(get: { model.useMetal }, set: { model.setMetal($0) }))
