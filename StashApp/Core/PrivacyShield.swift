@@ -78,12 +78,18 @@ final class PrivacyShield {
     }
 
     private func leftFront() {
-        inFront = false
-        stopReveal()
+        // the Face ID prompt makes the app inactive too: keep the wall up behind it (the switcher's
+        // snapshot is taken after the app enters the background, which hides the wall)
+        if !checking {
+            inFront = false
+            stopReveal()
+        }
         cover()
     }
 
     private func wentToBackground() {
+        inFront = false
+        stopReveal()
         splashPending = false
         revealWhenActive = false
         guard PrivacyShield.required else { return }
@@ -173,8 +179,11 @@ final class PrivacyShield {
                 if success {
                     self.locked = false
                     self.message = nil
-                    if UIApplication.shared.applicationState == .active {
-                        if self.hasWall { self.reveal(after: 0) } else { self.uncover() }
+                    if self.hasWall && self.inFront {
+                        // the wall is already up behind the prompt: clear it straight away
+                        self.reveal(after: 0)
+                    } else if UIApplication.shared.applicationState == .active {
+                        self.uncover()
                     } else {
                         self.revealWhenActive = self.hasWall
                     }
@@ -238,9 +247,9 @@ private struct PrivacyCover: View {
             CoverWallView(images: CoverWall.shared.images)
                 .blur(radius: shield.wallBlur, opaque: true)
                 .ignoresSafeArea()
-            Color.black.opacity(shield.wallBlur > 0 ? 0.3 : 0).ignoresSafeArea()
+            Color.black.opacity(0.3).ignoresSafeArea()
             VStack(spacing: 20) {
-                Image(systemName: shield.locked ? "faceid" : "play.rectangle.fill")
+                Image(systemName: PrivacyShield.required ? "faceid" : "play.rectangle.fill")
                     .font(.system(size: 54))
                     .foregroundStyle(.white.opacity(0.7))
                 Text("Stash")
@@ -268,7 +277,6 @@ private struct PrivacyCover: View {
                     .buttonStyle(.borderedProminent)
                 }
             }
-            .opacity(shield.wallBlur > 0 ? 1 : 0)
         }
         .contentShape(Rectangle())
         .onTapGesture { shield.skipReveal() }
