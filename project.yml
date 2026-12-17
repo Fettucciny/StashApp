@@ -3,7 +3,7 @@ name: StashApp
 options:
   bundleIdPrefix: com.fettucciny
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "18.0"   # Tab items in TabView (iPhone Duo side bar)
   createIntermediateGroups: true
 settings:
   base:

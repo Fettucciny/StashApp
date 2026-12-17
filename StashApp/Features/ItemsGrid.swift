@@ -63,7 +63,7 @@ struct ItemsGrid: View {
                         Text("Most scenes").tag(true)
                     }
                 } label: {
-                    Image(systemName: "arrow.up.arrow.down")
+                    Label("Sort", systemImage: "arrow.up.arrow.down")
                 }
             }
         }

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 /// A Stash server: where it is and the API key (Stash → Settings → Security → API key).
 struct Server: Equatable {
@@ -56,6 +57,10 @@ final class AppModel {
     private(set) var connected: Bool
     /// Draw video frames through Metal (the path the on-phone beauty filter will use). Off = Apple's own layer.
     private(set) var useMetal: Bool
+    /// The chosen tab and each tab's open pages: here rather than in the views, so they survive the iPhone Duo's
+    /// fold and unfold, and the reload when the app switches between the home and away address.
+    var tab = "scenes"
+    var paths: [String: NavigationPath] = [:]
 
     init() {
         let defaults = UserDefaults.standard

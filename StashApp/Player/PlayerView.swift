@@ -95,7 +95,9 @@ struct PlayerView: View {
                     dismiss()
                 } label: {
                     Image(systemName: "xmark").font(.title3.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
                 }
+                .accessibilityLabel("Close")
                 Text(scene.displayTitle).font(.subheadline).lineLimit(1)
                 Spacer()
                 if app.useMetal && FaceAnalyzer.available {

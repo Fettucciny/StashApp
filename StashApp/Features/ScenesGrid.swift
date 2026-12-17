@@ -130,7 +130,8 @@ struct ScenesGrid: View {
                         Button("Shuffle again") { query.seed = Int.random(in: 1...9_999_999) }
                     }
                 } label: {
-                    Image(systemName: "arrow.up.arrow.down")
+                    // a titled Label: the iPhone Duo's side bar and VoiceOver need the name
+                    Label("Sort", systemImage: "arrow.up.arrow.down")
                 }
             }
         }

@@ -47,31 +47,47 @@ struct RootView: View {
         await CoverWall.shared.refresh(server: server)
     }
 
+    /// One TabView on every screen (iPhone Duo rules, see ScreenLayout.swift): on the Duo's inner screen the system
+    /// moves these tabs and every toolbar button into the bar on the right; folded, it is an ordinary iPhone.
+    private var tabs: some View {
+        @Bindable var model = model
+        return TabView(selection: $model.tab) {
+            Tab("Scenes", systemImage: "play.rectangle.fill", value: "scenes") {
+                NavigationStack(path: path("scenes")) {
+                    ScenesGrid(query: SceneQuery())
+                        .stashDestinations()
+                }
+            }
+
+            ForEach(ItemKind.allCases, id: \.self) { kind in
+                Tab(kind.title, systemImage: kind.symbol, value: kind.rawValue) {
+                    NavigationStack(path: path(kind.rawValue)) {
+                        ItemsGrid(kind: kind)
+                            .stashDestinations()
+                    }
+                }
+            }
+
+            Tab("Settings", systemImage: "gearshape.fill", value: "settings") {
+                NavigationStack { SettingsView() }
+            }
+        }
+        .minimizingTabBar()
+        .id(model.usingAway)        // the other address: load everything again from it
+        .unfoldAware()
+    }
+
+    private func path(_ tab: String) -> Binding<NavigationPath> {
+        Binding(get: { model.paths[tab] ?? NavigationPath() }, set: { model.paths[tab] = $0 })
+    }
+
     @ViewBuilder
     private var content: some View {
         if model.connected && !model.addressChecked {
             // a moment, while the app finds out whether it is at home or away
             ProgressView("Finding the server…")
         } else if model.connected {
-            TabView {
-                NavigationStack {
-                    ScenesGrid(query: SceneQuery())
-                        .stashDestinations()
-                }
-                .tabItem { Label("Scenes", systemImage: "play.rectangle.fill") }
-
-                ForEach(ItemKind.allCases, id: \.self) { kind in
-                    NavigationStack {
-                        ItemsGrid(kind: kind)
-                            .stashDestinations()
-                    }
-                    .tabItem { Label(kind.title, systemImage: kind.symbol) }
-                }
-
-                NavigationStack { SettingsView() }
-                    .tabItem { Label("Settings", systemImage: "gearshape.fill") }
-            }
-            .id(model.usingAway)        // the other address: load everything again from it
+            tabs
         } else {
             NavigationStack { ConnectView() }
         }
