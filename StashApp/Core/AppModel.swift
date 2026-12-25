@@ -58,7 +58,7 @@ final class AppModel {
     /// Draw video frames through Metal (the path the on-phone beauty filter will use). Off = Apple's own layer.
     private(set) var useMetal: Bool
     /// The chosen tab and each tab's open pages: here rather than in the views, so they survive the iPhone Duo's
-    /// fold and unfold, and the reload when the app switches between the home and away address.
+    /// fold and unfold.
     var tab = "scenes"
     var paths: [String: NavigationPath] = [:]
 
@@ -103,11 +103,19 @@ final class AppModel {
             usingAway = false
             return
         }
-        if await AppModel.answers(address, apiKey: apiKey) {
+        if await AppModel.isStash(address), await AppModel.answers(address, apiKey: apiKey) {
             usingAway = false
         } else if await AppModel.answers(awayAddress, apiKey: apiKey, timeout: 8) {
             usingAway = true
         }
+    }
+
+    /// Asked without the API key: on another network the home address can be someone else's device.
+    private static func isStash(_ address: String) async -> Bool {
+        guard let server = Server(address: address, apiKey: "") else { return false }
+        let request = URLRequest(url: server.base.appendingPathComponent("healthz"), timeoutInterval: 2.5)
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200 && data == Data(".".utf8)
     }
 
     static func answers(_ address: String, apiKey: String, timeout: TimeInterval = 2.5) async -> Bool {

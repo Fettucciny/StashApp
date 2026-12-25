@@ -4,14 +4,7 @@ name: Beauty test
 # numbers from the PC version's Python.
 
 on:
-  push:
-    branches: [main, beauty]
-    paths:
-      - "StashApp/Beauty/Reshape.swift"
-      - "StashApp/Beauty/BodyMask.swift"
-      - "StashApp/Beauty/RegionMasks.swift"
-      - "tools/beauty_test/**"
-      - ".github/workflows/beauty-test.yml"
+  workflow_call:        # from build.yml: nothing is published unless this passes
   workflow_dispatch:
 
 jobs:

@@ -92,7 +92,7 @@ struct StashAPI {
         if !text.isEmpty { filter["q"] = text }
         let r: R = try await run("""
         query($f: FindFilterType) {
-          found: \(kind.finder)(filter: $f) { count items: \(kind.rawValue) { id name image_path scene_count favorite } }
+          found: \(kind.finder)(filter: $f) { count items: \(kind.rawValue) { id name image_path scene_count } }
         }
         """, ["f": filter])
         return (r.found.count, r.found.items)

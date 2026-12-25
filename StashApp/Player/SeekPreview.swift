@@ -55,20 +55,13 @@ final class SeekPreview {
 
     /// Cues look like "00:00:32.566 --> 00:01:05.133" followed by "name.jpg#xywh=160,0,160,84".
     nonisolated static func parse(_ text: String) -> [Cue] {
-        func seconds(_ stamp: Substring) -> Double? {
-            var total = 0.0
-            for part in stamp.trimmingCharacters(in: .whitespaces).split(separator: ":") {
-                guard let value = Double(part) else { return nil }
-                total = total * 60 + value
-            }
-            return total
-        }
         var cues: [Cue] = []
         var span: (Double, Double)?
         for line in text.split(whereSeparator: \.isNewline) {
             if let arrow = line.range(of: "-->") {
                 let after = line[arrow.upperBound...].trimmingCharacters(in: .whitespaces).split(separator: " ").first
-                if let a = seconds(line[..<arrow.lowerBound]), let after, let b = seconds(after) {
+                if let a = Subtitles.seconds(line[..<arrow.lowerBound].trimmingCharacters(in: .whitespaces)),
+                   let after, let b = Subtitles.seconds(String(after)) {
                     span = (a, b)
                 } else {
                     span = nil

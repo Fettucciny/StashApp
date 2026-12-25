@@ -82,6 +82,7 @@ SXDemux *sx_open(const char *url, char *error, int error_size) {
         av_dict_set(&options, "rw_timeout", "15000000", 0);     // 15 s, in microseconds
         av_dict_set(&options, "multiple_requests", "1", 0);
         av_dict_set(&options, "user_agent", "StashApp", 0);
+        av_dict_set(&options, "tls_verify", "1", 0);            // off by default; the address carries the API key
     }
     r = avformat_open_input(&d->format, url, NULL, &options);
     av_dict_free(&options);

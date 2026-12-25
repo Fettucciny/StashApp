@@ -359,6 +359,13 @@ final class DirectEngine: FrameSource, @unchecked Sendable {
                 let from = dropBefore
                 let ok = decoder.decode(sample) { [self] pts, buffer in insert(pts, buffer, from: from) }
                 badFrames = ok ? 0 : badFrames + 1
+                if decoder.remade {
+                    decoder.remade = false
+                    lock.lock()
+                    if seekTarget == nil { requestSeek(lastShown.isFinite ? lastShown : position) }
+                    lock.unlock()
+                    Thread.sleep(forTimeInterval: 0.2)      // still in the background: don't spin
+                }
                 if badFrames > 90 {
                     fail("The phone's decoder couldn't decode this video.")
                     break

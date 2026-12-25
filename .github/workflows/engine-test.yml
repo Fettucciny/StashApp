@@ -4,14 +4,7 @@ name: Engine test
 # read with FFmpeg, decoded with VideoToolbox, and one is played through the engine's clock.
 
 on:
-  push:
-    branches: [main, engine]
-    paths:
-      - "StashApp/Engine/**"
-      - "tools/engine_test/**"
-      - "tools/hdr_test/**"
-      - "tools/kit/**"
-      - ".github/workflows/engine-test.yml"
+  workflow_call:        # from build.yml: nothing is published unless this passes
   workflow_dispatch:
 
 jobs:

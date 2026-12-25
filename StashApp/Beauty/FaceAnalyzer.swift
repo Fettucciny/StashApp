@@ -56,7 +56,6 @@ struct BeautyResult {
 /// (finding faces, labelling pixels, women only, body skin) run beside it on `heavyQueue`.
 final class FaceAnalyzer {
     static let shared = FaceAnalyzer()
-    static let available = true
 
     let queue = DispatchQueue(label: "beauty.analysis", qos: .userInteractive)
     private let heavyQueue = DispatchQueue(label: "beauty.search", qos: .userInitiated)
@@ -102,7 +101,7 @@ final class FaceAnalyzer {
     private static let skinClasses: Set<Int> = [1, 10, 14]
     private static let featureClasses: Set<Int> = [2, 3, 4, 5, 6, 11, 12, 13, 17]
 
-    /// Loads both compiled models. Slow the first time on a device (Core ML prepares them for
+    /// Loads the compiled models. Slow the first time on a device (Core ML prepares them for
     /// its neural engine); call on `queue`.
     func load(detector detectorURL: URL, parser parserURL: URL, landmarks landmarksURL: URL, gender genderURL: URL) throws {
         guard !loaded else { return }

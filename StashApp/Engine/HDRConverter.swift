@@ -54,8 +54,9 @@ final class HDRConverter {
     }
 
     /// A pixel format as its four letters ("BGRA", "x420", ...), for messages.
-    static func name(of buffer: CVPixelBuffer) -> String {
-        let code = CVPixelBufferGetPixelFormatType(buffer)
+    static func name(of buffer: CVPixelBuffer) -> String { letters(CVPixelBufferGetPixelFormatType(buffer)) }
+
+    static func letters(_ code: UInt32) -> String {
         let letters = [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }
         return letters.allSatisfy { $0 >= 32 && $0 < 127 } ? String(decoding: letters, as: UTF8.self) : "\(code)"
     }

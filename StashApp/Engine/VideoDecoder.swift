@@ -34,6 +34,9 @@ final class VideoDecoder {
     let tenBit: Bool
     private var session: VTDecompressionSession?
     private(set) var hardware = false
+    /// Set when the system had taken the decoder away (app in the background) and a new one was
+    /// made: it knows nothing of the frames before, so reading has to start again from a key frame.
+    var remade = false
 
     /// `record` is the file's avcC / hvcC setup record.
     init?(hevc: Bool, width: Int, height: Int, record: Data, transfer: Int = 0, tenBit: Bool = false) {
@@ -119,25 +122,19 @@ final class VideoDecoder {
 
     /// Decodes one sample; `output` is called before this returns, with the frame's time. False on failure.
     func decode(_ sample: CMSampleBuffer, output: @escaping (Double, CVPixelBuffer) -> Void) -> Bool {
-        for attempt in 0..<2 {
-            guard let session else { return false }
-            var info = VTDecodeInfoFlags()
-            var frameStatus: OSStatus = noErr
-            let status = VTDecompressionSessionDecodeFrame(
-                session, sampleBuffer: sample, flags: [], infoFlagsOut: &info
-            ) { status, _, image, time, _ in
-                frameStatus = status
-                if status == noErr, let image { output(time.seconds, image) }
-            }
-            if status == noErr && frameStatus == noErr { return true }
-            // the system takes the decoder away while the app is in the background: make a new one, once
-            if attempt == 0, status == kVTInvalidSessionErr, makeSession() { continue }
+        guard let session else {
+            remade = makeSession()
             return false
         }
-        return false
-    }
-
-    func flush() {
-        if let session { VTDecompressionSessionWaitForAsynchronousFrames(session) }
+        var info = VTDecodeInfoFlags()
+        var frameStatus: OSStatus = noErr
+        let status = VTDecompressionSessionDecodeFrame(
+            session, sampleBuffer: sample, flags: [], infoFlagsOut: &info
+        ) { status, _, image, time, _ in
+            frameStatus = status
+            if status == noErr, let image { output(time.seconds, image) }
+        }
+        if status == kVTInvalidSessionErr { remade = makeSession() }
+        return status == noErr && frameStatus == noErr
     }
 }

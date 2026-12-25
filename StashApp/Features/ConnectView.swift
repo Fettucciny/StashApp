@@ -134,9 +134,8 @@ struct SettingsView: View {
             } header: {
                 Text("Player")
             } footer: {
-                Text("Draws each video frame through the app's own Metal pipeline, which the on-phone beauty filter will use. Turn off to compare with Apple's standard video layer. Playback details are the lines of technical text over the video (stream, renderer, filter timings).")
+                Text("Draws each video frame through the app's own Metal pipeline, which the beauty filter needs. Turn off to compare with Apple's standard video layer. Playback details are the lines of technical text over the video (stream, renderer, filter timings).")
             }
-            if FaceAnalyzer.available {
             Section {
                 switch models.state {
                 case .ready:
@@ -157,7 +156,6 @@ struct SettingsView: View {
                 Text("Beauty filter (美颜)")
             } footer: {
                 Text("Runs on this device: skin smoothing and whitening on face and body, face reshaping (slimmer face and jaw, larger eyes, narrower nose) that adapts to each face, and finishing touches (even skin colour, sharper eyes and hair, lighter dark circles and smile lines, a little lip tint, blush and contour, brighter eyes and teeth). The 美颜 button is in the player, with the Metal renderer on. The models are fetched from the Stash server, checked against known checksums and prepared for this device.")
-            }
             }
             Section("About") {
                 LabeledContent("App version", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?")

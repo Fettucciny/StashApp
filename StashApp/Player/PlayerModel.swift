@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import UIKit
 
 /// One way to play a scene: the original file through Apple's player, the original file through
 /// the app's own engine ("Direct"), or one of Stash's live HLS transcodes.
@@ -37,7 +38,10 @@ final class PlayerModel {
     var current: StreamOption?
     var time = 0.0
     var duration: Double
-    var playing = false
+    var playing = false {
+        // only Apple's player keeps the screen on by itself
+        didSet { if playing != oldValue { UIApplication.shared.isIdleTimerDisabled = playing } }
+    }
     var waiting = true
     var failure: String?
     /// True once the Metal renderer has received a frame of the current stream. Until then the
@@ -60,6 +64,7 @@ final class PlayerModel {
     @ObservationIgnored private let itemFrames: PlayerItemFrames
     @ObservationIgnored private var engine: DirectEngine?
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var ready: NSKeyValueObservation?
     @ObservationIgnored private var played = 0.0          // seconds actually played since the last save
     @ObservationIgnored private var sinceSave = 0.0
@@ -92,6 +97,23 @@ final class PlayerModel {
         timer = Timer.scheduledTimer(withTimeInterval: PlayerModel.tick, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
         }
+
+        // Apple's player pauses by itself for these, the app's engine doesn't
+        let session = AVAudioSession.sharedInstance()
+        observers = [
+            NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification, object: session, queue: .main) { [weak self] note in
+                let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                guard reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            },
+            NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: session, queue: .main) { [weak self] note in
+                let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                guard type == AVAudioSession.InterruptionType.began.rawValue else { return }
+                MainActor.assumeIsolated { self?.pause() }
+            },
+        ]
 
         if let first = options.first {
             let resume = scene.resumeTime ?? 0
@@ -259,7 +281,7 @@ final class PlayerModel {
                 let formats = (try? await track.load(.formatDescriptions)) ?? []
                 let decodable = (try? await track.load(.isDecodable)) ?? true
                 let playable = (try? await track.load(.isPlayable)) ?? true
-                let kinds = formats.map { PlayerModel.fourLetters($0.mediaSubType.rawValue) }
+                let kinds = formats.map { HDRConverter.letters($0.mediaSubType.rawValue) }
                 if kinds.contains("hev1") || kinds.contains("dvhe") || !decodable || !playable {
                     reason = "Apple's player doesn't show this file's video (\(kinds.joined(separator: ", ")))"
                 }
@@ -267,11 +289,6 @@ final class PlayerModel {
             guard let self, let reason, !Task.isCancelled, self.current == option, !self.closed else { return }
             if self.fallBack() { self.engineNote = "Original: " + reason }
         }
-    }
-
-    private static func fourLetters(_ code: UInt32) -> String {
-        let letters = [24, 16, 8, 0].map { UInt8((code >> $0) & 0xFF) }
-        return letters.allSatisfy { $0 >= 32 && $0 < 127 } ? String(decoding: letters, as: UTF8.self) : "\(code)"
     }
 
     /// Called every tick: counts the time a stream plays with nothing drawn by the Metal renderer.
@@ -305,6 +322,7 @@ final class PlayerModel {
     }
 
     func togglePlay() {
+        try? AVAudioSession.sharedInstance().setActive(true)     // a phone call switches it off
         if let engine {
             engine.setPlaying(!engine.wantsToPlay)
         } else if player.timeControlStatus == .paused {
@@ -355,7 +373,8 @@ final class PlayerModel {
             if tracks.count != embeddedTracks { refreshSubtitleOptions(tracks) }
         } else {
             let now = player.currentTime().seconds
-            if now.isFinite, player.currentItem != nil { time = now }
+            // before the item is ready this can read 0, which would lose the place on a fall back
+            if now.isFinite, player.currentItem?.status == .readyToPlay { time = now }
             playing = player.timeControlStatus == .playing
             waiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             if let item = player.currentItem {
@@ -398,12 +417,20 @@ final class PlayerModel {
         played = 0
         sinceSave = 0
         guard at > 0 else { return }
-        Task { try? await api.saveActivity(id: id, resumeTime: at, played: seconds) }
+        Task {
+            do {
+                try await api.saveActivity(id: id, resumeTime: at, played: seconds)
+            } catch {
+                played += seconds       // goes with the next save
+            }
+        }
     }
 
     func close() {
         guard !closed else { return }
         closed = true
+        playing = false
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
         beauty.setEnabled(false)
         player.pause()
         engine?.close()

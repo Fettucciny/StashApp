@@ -76,11 +76,7 @@ struct ScenesGrid: View {
     @Environment(AppModel.self) private var model
     @State private var query: SceneQuery
     @State private var search = ""
-    @State private var scenes: [StashScene] = []
-    @State private var count = 0
-    @State private var page = 0
-    @State private var loading = false
-    @State private var problem: String?
+    @State private var list = PagedList<StashScene>()
 
     init(query: SceneQuery) {
         _query = State(initialValue: query)
@@ -89,24 +85,24 @@ struct ScenesGrid: View {
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 165), spacing: 10)], spacing: 10) {
-                ForEach(scenes) { scene in
+                ForEach(list.items) { scene in
                     NavigationLink(value: scene) {
                         SceneCard(scene: scene)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
-                        if scene.id == scenes.last?.id { Task { await loadMore() } }
+                        if scene.id == list.items.last?.id { Task { await loadMore() } }
                     }
                 }
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
 
-            if let problem {
+            if let problem = list.problem {
                 ContentUnavailableView("Couldn't load scenes", systemImage: "wifi.exclamationmark", description: Text(problem))
-            } else if loading {
+            } else if list.loading {
                 ProgressView().padding()
-            } else if scenes.isEmpty {
+            } else if list.items.isEmpty {
                 ContentUnavailableView("No scenes", systemImage: "film")
             }
         }
@@ -136,8 +132,8 @@ struct ScenesGrid: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if count > 0 {
-                Text("\(scenes.count) of \(count)")
+            if list.count > 0 {
+                Text("\(list.items.count) of \(list.count)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 10).padding(.vertical, 4)
@@ -146,41 +142,17 @@ struct ScenesGrid: View {
             }
         }
         .task(id: query) { await reload() }
+        // the server's other address answers now: try again if there is nothing to show
+        .onChange(of: model.usingAway) { if list.items.isEmpty { Task { await reload() } } }
         .refreshable { await reload() }
     }
 
-    private func reload() async {
-        page = 0
-        await load(replacing: true)
-    }
+    private func reload() async { await list.reload(fetch) }
+    private func loadMore() async { await list.loadMore(fetch) }
 
-    private func loadMore() async {
-        guard !loading, scenes.count < count else { return }
-        await load(replacing: false)
-    }
-
-    private func load(replacing: Bool) async {
-        guard let api = model.api else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let asked = query
-            let result = try await api.scenes(asked, page: page + 1)
-            guard asked == query else { return }   // the question changed while waiting
-            page += 1
-            count = result.count
-            if replacing {
-                scenes = result.scenes
-            } else {
-                let have = Set(scenes.map(\.id))
-                scenes += result.scenes.filter { !have.contains($0.id) }
-            }
-            problem = nil
-        } catch is CancellationError {
-        } catch let error as URLError where error.code == .cancelled {
-        } catch {
-            problem = error.localizedDescription
-            if replacing { scenes = [] }
-        }
+    private func fetch(_ page: Int) async throws -> (count: Int, items: [StashScene]) {
+        guard let api = model.api else { throw CancellationError() }
+        let found = try await api.scenes(query, page: page)
+        return (found.count, found.scenes)
     }
 }

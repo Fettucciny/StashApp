@@ -6,11 +6,7 @@ struct ItemsGrid: View {
     let kind: ItemKind
     @State private var search = ""
     @State private var asked = Ask()
-    @State private var items: [Item] = []
-    @State private var count = 0
-    @State private var page = 0
-    @State private var loading = false
-    @State private var problem: String?
+    @State private var list = PagedList<Item>()
 
     private struct Ask: Equatable {
         var text = ""
@@ -26,24 +22,24 @@ struct ItemsGrid: View {
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: portrait ? 110 : 150), spacing: 10)], spacing: 10) {
-                ForEach(items) { item in
+                ForEach(list.items) { item in
                     NavigationLink(value: SceneQuery(item, kind: kind)) {
                         card(item)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
-                        if item.id == items.last?.id { Task { await loadMore() } }
+                        if item.id == list.items.last?.id { Task { await loadMore() } }
                     }
                 }
             }
             .padding(.horizontal, 8)
             .padding(.top, 8)
 
-            if let problem {
+            if let problem = list.problem {
                 ContentUnavailableView("Couldn't load \(kind.rawValue)", systemImage: "wifi.exclamationmark", description: Text(problem))
-            } else if loading {
+            } else if list.loading {
                 ProgressView().padding()
-            } else if items.isEmpty {
+            } else if list.items.isEmpty {
                 ContentUnavailableView("Nothing here", systemImage: kind.symbol)
             }
         }
@@ -68,6 +64,8 @@ struct ItemsGrid: View {
             }
         }
         .task(id: asked) { await reload() }
+        // the server's other address answers now: try again if there is nothing to show
+        .onChange(of: model.usingAway) { if list.items.isEmpty { Task { await reload() } } }
         .refreshable { await reload() }
     }
 
@@ -90,38 +88,11 @@ struct ItemsGrid: View {
         })
     }
 
-    private func reload() async {
-        page = 0
-        await load(replacing: true)
-    }
+    private func reload() async { await list.reload(fetch) }
+    private func loadMore() async { await list.loadMore(fetch) }
 
-    private func loadMore() async {
-        guard !loading, items.count < count else { return }
-        await load(replacing: false)
-    }
-
-    private func load(replacing: Bool) async {
-        guard let api = model.api else { return }
-        loading = true
-        defer { loading = false }
-        do {
-            let question = asked
-            let result = try await api.items(kind, text: question.text, byCount: question.byCount, page: page + 1)
-            guard question == asked else { return }
-            page += 1
-            count = result.count
-            if replacing {
-                items = result.items
-            } else {
-                let have = Set(items.map(\.id))
-                items += result.items.filter { !have.contains($0.id) }
-            }
-            problem = nil
-        } catch is CancellationError {
-        } catch let error as URLError where error.code == .cancelled {
-        } catch {
-            problem = error.localizedDescription
-            if replacing { items = [] }
-        }
+    private func fetch(_ page: Int) async throws -> (count: Int, items: [Item]) {
+        guard let api = model.api else { throw CancellationError() }
+        return try await api.items(kind, text: asked.text, byCount: asked.byCount, page: page)
     }
 }

@@ -73,7 +73,6 @@ struct RootView: View {
             }
         }
         .minimizingTabBar()
-        .id(model.usingAway)        // the other address: load everything again from it
         .unfoldAware()
     }
 

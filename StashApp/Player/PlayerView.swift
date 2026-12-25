@@ -100,7 +100,7 @@ struct PlayerView: View {
                 .accessibilityLabel("Close")
                 Text(scene.displayTitle).font(.subheadline).lineLimit(1)
                 Spacer()
-                if app.useMetal && FaceAnalyzer.available {
+                if app.useMetal {
                     Button {
                         model.beauty.setEnabled(!model.beauty.enabled)
                     } label: {

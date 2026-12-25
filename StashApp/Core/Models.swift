@@ -7,7 +7,6 @@ struct StashScene: Decodable, Identifiable, Hashable {
     var date: String?
     var details: String?
     var rating100: Int?
-    var oCounter: Int?
     var playCount: Int?
     var resumeTime: Double?
     var paths: Paths
@@ -18,10 +17,8 @@ struct StashScene: Decodable, Identifiable, Hashable {
     var sceneStreams: [Stream]
     var captions: [Caption]?
 
-    struct Paths: Decodable {
+    struct Paths: Decodable, Hashable {
         var screenshot: String?
-        var preview: String?
-        var stream: String?
         var caption: String?
         var sprite: String?
         var vtt: String?
@@ -33,7 +30,7 @@ struct StashScene: Decodable, Identifiable, Hashable {
         var captionType: String
     }
 
-    struct VideoFile: Decodable {
+    struct VideoFile: Decodable, Hashable {
         var basename: String?
         var duration: Double?
         var width: Int?
@@ -45,14 +42,11 @@ struct StashScene: Decodable, Identifiable, Hashable {
         var bitRate: Int?
     }
 
-    struct Stream: Decodable {
+    struct Stream: Decodable, Hashable {
         var url: String
         var mimeType: String?
         var label: String?
     }
-
-    static func == (a: StashScene, b: StashScene) -> Bool { a.id == b.id }
-    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     var displayTitle: String {
         if let title, !title.isEmpty { return title }
@@ -67,8 +61,8 @@ struct StashScene: Decodable, Identifiable, Hashable {
     }
 
     static let fields = """
-    id title date details rating100 o_counter play_count resume_time
-    paths { screenshot preview stream caption sprite vtt }
+    id title date details rating100 play_count resume_time
+    paths { screenshot caption sprite vtt }
     captions { language_code caption_type }
     files { basename duration width height video_codec audio_codec format frame_rate bit_rate }
     studio { id name image_path }
@@ -84,7 +78,6 @@ struct Item: Decodable, Identifiable, Hashable {
     var name: String
     var imagePath: String?
     var sceneCount: Int?
-    var favorite: Bool?
 }
 
 enum ItemKind: String, CaseIterable, Hashable {

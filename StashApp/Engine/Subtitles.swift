@@ -28,27 +28,12 @@ enum Subtitles {
                 .replacingOccurrences(of: "\\n", with: "\n")
                 .replacingOccurrences(of: "\\h", with: " ")
         }
-        text = strip(text, from: "{", to: "}")
-        if !ass { text = strip(text, from: "<", to: ">") }
+        // whole tags only: a lone "<" is text ("I <3 you")
+        text = text.replacingOccurrences(of: "\\{[^{}]*\\}", with: "", options: .regularExpression)
+        if !ass { text = text.replacingOccurrences(of: "</?[A-Za-z0-9][^<>]*>", with: "", options: .regularExpression) }
         let lines = text.replacingOccurrences(of: "\r", with: "")
             .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         return lines.joined(separator: "\n")
-    }
-
-    private static func strip(_ text: String, from open: Character, to close: Character) -> String {
-        guard text.contains(open) else { return text }
-        var out = ""
-        var depth = 0
-        for character in text {
-            if character == open {
-                depth += 1
-            } else if character == close, depth > 0 {
-                depth -= 1
-            } else if depth == 0 {
-                out.append(character)
-            }
-        }
-        return out
     }
 
     /// Reads a whole SRT or WebVTT file.

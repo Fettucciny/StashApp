@@ -258,24 +258,7 @@ private struct PrivacyCover: View {
                 Text(greeting)
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.6))
-                if shield.locked {
-                    if let message = shield.message {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                    }
-                    Button {
-                        shield.unlock()
-                    } label: {
-                        Label("Unlock", systemImage: "faceid")
-                            .font(.headline)
-                            .padding(.vertical, 10)
-                            .frame(maxWidth: 220)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
+                if shield.locked { wayIn }
             }
         }
         .contentShape(Rectangle())
@@ -290,26 +273,30 @@ private struct PrivacyCover: View {
                 Image(systemName: shield.locked ? "lock.fill" : "eye.slash.fill")
                     .font(.system(size: 44))
                     .foregroundStyle(.secondary)
-                if shield.locked {
-                    if let message = shield.message {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 32)
-                    }
-                    Button {
-                        shield.unlock()
-                    } label: {
-                        Label("Unlock", systemImage: "faceid")
-                            .font(.headline)
-                            .padding(.vertical, 10)
-                            .frame(maxWidth: 220)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
+                if shield.locked { wayIn }
             }
         }
+    }
+
+    /// Why the last try failed, and the button to try again.
+    @ViewBuilder
+    private var wayIn: some View {
+        if let message = shield.message {
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 32)
+        }
+        Button {
+            shield.unlock()
+        } label: {
+            Label("Unlock", systemImage: "faceid")
+                .font(.headline)
+                .padding(.vertical, 10)
+                .frame(maxWidth: 220)
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     /// A line for the time of day, as CortEX greets.
