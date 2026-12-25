@@ -30,6 +30,8 @@ jobs:
           XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
           sudo xcode-select -s "$XCODE/Contents/Developer"
           xcodebuild -version
+          # some runner images come without the Metal compiler
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
       - name: Core test
         run: |
